@@ -224,6 +224,15 @@ All parsers run 100% offline in pure Go (`0` external language servers, `0` exte
 
 ---
 
+## Ecosystem: Pair with [AxoProof](https://github.com/r17v/axoproof)
+
+While **Axoloom** acts as the upstream **Memory & Code-Graph Brain** for your AI coding agents, [**AxoProof**](https://github.com/r17v/axoproof) (`MIT`) acts as the downstream **Independent Runtime Inspector & Owner Receipt Engine**:
+
+- **2-Way Graph Bridge:** `AxoProof` reads `.axoloom/index.db` directly to catch undeclared sensitive HTTP endpoints and expand `--scope diff` across upstream callers, then writes SHA-256 sealed verification outcomes back into `Axoloom` handoff memory.
+- **Counterfactual Live Proof:** Verifies real SQLite / PostgreSQL / Supabase persistence, unauthenticated door locks (`401/403`), negative-quantity exploits, and `375px` headless mobile DOM rendering before printing a plain-language **Owner Inspection Dossier (`EN / ID`)**.
+
+---
+
 ## CLI Reference
 
 ```bash
