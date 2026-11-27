@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 300" width="960" height="300" role="img" aria-label="Axoloom animated synaptic flow between Personal Vault, Polyglot AST, and AI Coding Agents">
+  <defs>
+    <radialGradient id="auraViolet" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#5C45B9" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#5C45B9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="auraGold" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FACC15" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#FACC15" stop-opacity="0"/>
+    </radialGradient>
+    <path id="axonNoteToCore" d="M 248 86 C 325 86, 355 142, 422 146" fill="none"/>
+    <path id="axonCodeToCore" d="M 248 214 C 325 214, 355 158, 422 154" fill="none"/>
+    <path id="axonCoreToAgent1" d="M 558 142 C 625 138, 650 78, 716 78" fill="none"/>
+    <path id="axonCoreToAgent2" d="M 558 150 C 628 150, 652 150, 716 150" fill="none"/>
+    <path id="axonCoreToAgent3" d="M 558 158 C 625 162, 650 222, 716 222" fill="none"/>
+  </defs>
+
+  <rect width="960" height="300" rx="14" fill="#0D0C14" stroke="#28243B" stroke-width="1.5"/>
+
+  <!-- Subtle Cortex Nebulae -->
+  <circle cx="490" cy="150" r="126" fill="url(#auraViolet)"/>
+  <circle cx="145" cy="214" r="88" fill="url(#auraGold)"/>
+
+  <!-- Curved Synaptic Axons -->
+  <use href="#axonNoteToCore" stroke="#A594FD" stroke-opacity="0.52" stroke-width="2.2"/>
+  <use href="#axonCodeToCore" stroke="#FACC15" stroke-opacity="0.62" stroke-width="2.2"/>
+  <use href="#axonCoreToAgent1" stroke="#A594FD" stroke-opacity="0.52" stroke-width="2.2"/>
+  <use href="#axonCoreToAgent2" stroke="#FACC15" stroke-opacity="0.68" stroke-width="2.4"/>
+  <use href="#axonCoreToAgent3" stroke="#38BDF8" stroke-opacity="0.52" stroke-width="2.2"/>
+
+  <!-- Continuous Traveling Synaptic Action Potentials -->
+  <circle r="4.5" fill="#EDE9FE">
+    <animateMotion dur="2.6s" repeatCount="indefinite"><mpath href="#axonNoteToCore"/></animateMotion>
+  </circle>
+  <circle r="4.5" fill="#FEF08A">
+    <animateMotion dur="2.2s" begin="0.6s" repeatCount="indefinite"><mpath href="#axonCodeToCore"/></animateMotion>
+  </circle>
+  <circle r="4.5" fill="#EDE9FE">
+    <animateMotion dur="2.4s" begin="0.3s" repeatCount="indefinite"><mpath href="#axonCoreToAgent1"/></animateMotion>
+  </circle>
+  <circle r="5" fill="#FEF08A">
+    <animateMotion dur="1.9s" repeatCount="indefinite"><mpath href="#axonCoreToAgent2"/></animateMotion>
+  </circle>
+  <circle r="4.5" fill="#BAE6FD">
+    <animateMotion dur="2.5s" begin="0.9s" repeatCount="indefinite"><mpath href="#axonCoreToAgent3"/></animateMotion>
+  </circle>
+
+  <!-- Left Lobe 1: Personal Notes & Specs -->
+  <rect x="34" y="46" width="214" height="80" rx="10" fill="#161422" stroke="#5C45B9" stroke-width="1.4"/>
+  <circle cx="56" cy="72" r="6" fill="#A594FD"/>
+  <text x="72" y="76" fill="#EEEAF8" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700">Personal Vault &amp; Specs</text>
+  <text x="50" y="98" fill="#B3ACC9" font-family="system-ui, -apple-system, sans-serif" font-size="11.5">.md Notes, [[WikiLinks]], PDFs</text>
+  <text x="50" y="114" fill="#928AAE" font-family="system-ui, -apple-system, sans-serif" font-size="11">.canvas Boards &amp; .base Kanban</text>
+
+  <!-- Left Lobe 2: Live Polyglot AST -->
+  <rect x="34" y="174" width="214" height="80" rx="10" fill="#161422" stroke="#D97706" stroke-width="1.4"/>
+  <circle cx="56" cy="200" r="6" fill="#FACC15"/>
+  <text x="72" y="204" fill="#EEEAF8" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700">Polyglot Codebase AST</text>
+  <text x="50" y="226" fill="#B3ACC9" font-family="system-ui, -apple-system, sans-serif" font-size="11.5">Functions, Routes, Callers, Tests</text>
+  <text x="50" y="242" fill="#928AAE" font-family="system-ui, -apple-system, sans-serif" font-size="11">Go, TS/React, Py, Dart, ORM/SQL</text>
+
+  <!-- Center Soma: Axoloom Sovereign Brain -->
+  <rect x="422" y="94" width="136" height="112" rx="14" fill="#1E1B2E" stroke="#9E8CFC" stroke-width="1.8"/>
+  <text x="490" y="128" text-anchor="middle" fill="#A594FD" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="800">AXOLOOM</text>
+  <text x="490" y="148" text-anchor="middle" fill="#EEEAF8" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600">SQLite FTS5 + Graph</text>
+  <text x="490" y="168" text-anchor="middle" fill="#FACC15" font-family="ui-monospace, monospace" font-size="11">3-Hop &lt;= 1,500 tok</text>
+  <text x="490" y="188" text-anchor="middle" fill="#6EE7B7" font-family="ui-monospace, monospace" font-size="10.5">25x Compression</text>
+
+  <!-- Right Targets: AI Coding Agents -->
+  <rect x="716" y="46" width="210" height="62" rx="10" fill="#161422" stroke="#3D3759" stroke-width="1.2"/>
+  <text x="734" y="72" fill="#EEEAF8" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">Claude Code &amp; Desktop</text>
+  <text x="734" y="92" fill="#928AAE" font-family="ui-monospace, monospace" font-size="11">14 MCP Tools + @Resources</text>
+
+  <rect x="716" y="119" width="210" height="62" rx="10" fill="#161422" stroke="#D97706" stroke-width="1.3"/>
+  <text x="734" y="145" fill="#EEEAF8" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">Cursor, Antigravity, Codex</text>
+  <text x="734" y="165" fill="#FACC15" font-family="ui-monospace, monospace" font-size="11">Live Diff Blast-Radius</text>
+
+  <rect x="716" y="192" width="210" height="62" rx="10" fill="#161422" stroke="#3D3759" stroke-width="1.2"/>
+  <text x="734" y="218" fill="#EEEAF8" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="700">OpenCode, Hermes &amp; CLI</text>
+  <text x="734" y="238" fill="#38BDF8" font-family="ui-monospace, monospace" font-size="11">Cross-Harness Directives</text>
+</svg>
