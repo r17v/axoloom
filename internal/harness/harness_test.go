@@ -59,3 +59,30 @@ func TestSyncWorkspacePreservesExistingUserRules(t *testing.T) {
 		t.Fatalf("expected updated directive in block: %s", second)
 	}
 }
+
+func TestSyncGlobalHarnessesSupportsWindowsAppData(t *testing.T) {
+	fakeHome := t.TempDir()
+	fakeAppData := filepath.Join(fakeHome, "AppData", "Roaming")
+	claudeWinDir := filepath.Join(fakeAppData, "Claude")
+	if err := os.MkdirAll(claudeWinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	t.Setenv("APPDATA", fakeAppData)
+
+	updated, err := harness.SyncGlobalHarnesses(workDir)
+	if err != nil {
+		t.Fatalf("SyncGlobalHarnesses error: %v", err)
+	}
+	expectedCfg := filepath.Join(claudeWinDir, "claude_desktop_config.json")
+	raw, rerr := os.ReadFile(expectedCfg)
+	if rerr != nil {
+		t.Fatalf("expected Windows Claude Desktop config at %s (updated=%v): %v", expectedCfg, updated, rerr)
+	}
+	if !strings.Contains(string(raw), `"axoloom"`) {
+		t.Fatalf("expected axoloom server entry in Windows config, got: %s", string(raw))
+	}
+}

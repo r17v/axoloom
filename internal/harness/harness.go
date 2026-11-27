@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/r17v/axoloom/internal/store"
@@ -38,16 +39,26 @@ type SyncReport struct {
 }
 
 func resolveAxoloomBin() string {
-	if p, err := exec.LookPath("axoloom"); err == nil && p != "" {
+	binName := "axoloom"
+	if runtime.GOOS == "windows" {
+		binName = "axoloom.exe"
+	}
+	if p, err := exec.LookPath(binName); err == nil && p != "" {
 		return p
 	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		base := strings.ToLower(filepath.Base(exe))
+		if base == "axoloom" || base == "axoloom.exe" {
+			return exe
+		}
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		cand := filepath.Join(home, ".local", "bin", "axoloom")
+		cand := filepath.Join(home, ".local", "bin", binName)
 		if _, statErr := os.Stat(cand); statErr == nil {
 			return cand
 		}
 	}
-	return "axoloom"
+	return binName
 }
 
 func CompileBootstrapBlock(workDir string, directives []store.Directive, projects []store.ProjectSummary) string {
@@ -369,6 +380,9 @@ func SyncGlobalHarnesses(workDir string) ([]string, error) {
 		filepath.Join(home, ".cursor", "mcp.json"),
 		filepath.Join(home, ".gemini", "config", "mcp_config.json"),
 		filepath.Join(home, ".gemini", "antigravity", "mcp_config.json"),
+	}
+	if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+		jsonTargets = append(jsonTargets, filepath.Join(appData, "Claude", "claude_desktop_config.json"))
 	}
 	for _, target := range jsonTargets {
 		parent := filepath.Dir(target)

@@ -105,24 +105,42 @@ Axoloom is equally designed for quiet human thinking, study notes, personal engi
 
 ### 1. Install
 
-**macOS / Linux / Android Termux (One-Line Installer):**
+#### macOS (Apple Silicon `M1-M4` & Intel)
+
+Run in **Terminal** (`zsh` / `bash`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/r17v/axoloom/main/install.sh | sh
 ```
 
-**With Go (`1.26+`, Zero CGo Required):**
+Or download the standalone binary directly from [GitHub Releases](https://github.com/r17v/axoloom/releases/latest) (`axoloom-darwin-arm64` for Apple Silicon or `axoloom-darwin-amd64` for Intel):
+
+```bash
+chmod +x ~/Downloads/axoloom-darwin-arm64
+xattr -d com.apple.quarantine ~/Downloads/axoloom-darwin-arm64 2>/dev/null || true
+mkdir -p ~/.local/bin && mv ~/Downloads/axoloom-darwin-arm64 ~/.local/bin/axoloom
+```
+
+#### Windows 10 / 11 (`x64` & `ARM64`)
+
+Run in **PowerShell** (installs to `%USERPROFILE%\.local\bin\axoloom.exe`, verifies SHA-256, and adds to your User `PATH` automatically):
+
+```powershell
+irm https://raw.githubusercontent.com/r17v/axoloom/main/install.ps1 | iex
+```
+
+Or download `axoloom-windows-amd64.exe` (or `axoloom-windows-arm64.exe`) manually from [GitHub Releases](https://github.com/r17v/axoloom/releases/latest), rename it to `axoloom.exe`, and place it in any folder on your `PATH`.
+
+#### Linux (`x86_64` & `ARM64`) & Android / HarmonyOS Termux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/r17v/axoloom/main/install.sh | sh
+```
+
+#### Build or Install via Go (`1.26+`, Zero CGo on Any OS)
 
 ```bash
 CGO_ENABLED=0 go install github.com/r17v/axoloom/cmd/axoloom@latest
-```
-
-**Build from Source:**
-
-```bash
-git clone https://github.com/r17v/axoloom.git
-cd axoloom
-CGO_ENABLED=0 go build -o axoloom ./cmd/axoloom
 ```
 
 ### 2. Explore the Included Polyglot Demo in 5 Seconds
