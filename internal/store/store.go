@@ -1,0 +1,1101 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+type Store struct {
+	db     *sql.DB
+	dbPath string
+}
+
+type Node struct {
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Title      string `json:"title"`
+	Project    string `json:"project"`
+	Path       string `json:"path"`
+	LineStart  int    `json:"line_start,omitempty"`
+	LineEnd    int    `json:"line_end,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	Body       string `json:"body,omitempty"`
+	Tags       string `json:"tags,omitempty"`
+	Complexity string `json:"complexity,omitempty"`
+	Layer      string `json:"layer,omitempty"`
+	Status     string `json:"status,omitempty"`
+}
+
+type Edge struct {
+	SrcID   string  `json:"src_id"`
+	DstName string  `json:"dst_name"`
+	DstID   string  `json:"dst_id,omitempty"`
+	Rel     string  `json:"rel"`
+	Path    string  `json:"path"`
+	Line    int     `json:"line,omitempty"`
+	Weight  float64 `json:"weight,omitempty"`
+}
+
+type Guardrail struct {
+	Project    string `json:"project"`
+	SourcePath string `json:"source_path"`
+	Title      string `json:"title"`
+	Body       string `json:"body"`
+}
+
+type Directive struct {
+	ID        int64  `json:"id"`
+	Scope     string `json:"scope"`
+	Category  string `json:"category"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	Source    string `json:"source"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+type LayerRecord struct {
+	ID          string   `json:"id"`
+	Project     string   `json:"project"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	NodeIDs     []string `json:"node_ids"`
+}
+
+type TourStep struct {
+	ID          string   `json:"id"`
+	Project     string   `json:"project"`
+	Order       int      `json:"order"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	NodeIDs     []string `json:"node_ids"`
+}
+
+type Stats struct {
+	DBPath     string         `json:"db_path"`
+	Files      int            `json:"files"`
+	Notes      int            `json:"notes"`
+	CodeNodes  int            `json:"code_nodes"`
+	Edges      int            `json:"edges"`
+	Guardrails int            `json:"guardrails"`
+	Directives int            `json:"directives"`
+	Layers     int            `json:"layers"`
+	Tours      int            `json:"tours"`
+	ByKind     map[string]int `json:"by_kind"`
+}
+
+type CrawlStats struct {
+	SeedNodes         int `json:"seed_nodes"`
+	HopsTraversed     int `json:"hops_traversed"`
+	ActivatedSynapses int `json:"activated_synapses"`
+}
+
+type ContextPacket struct {
+	Query            string      `json:"query"`
+	Project          string      `json:"project,omitempty"`
+	EstimatedTokens  int         `json:"estimated_tokens"`
+	RawCorpusTokens  int         `json:"raw_corpus_tokens"`
+	CompressionRatio float64     `json:"compression_ratio"`
+	TokenBudget      int         `json:"token_budget"`
+	Crawl            CrawlStats  `json:"crawl"`
+	ActivatedIDs     []string    `json:"activated_ids,omitempty"`
+	Directives       []Directive `json:"directives,omitempty"`
+	Guardrails       []Guardrail `json:"guardrails,omitempty"`
+	Notes            []NoteHit   `json:"notes,omitempty"`
+	CodeSymbols      []CodeHit   `json:"code_symbols,omitempty"`
+}
+
+type NoteHit struct {
+	ID         string   `json:"id"`
+	Title      string   `json:"title"`
+	Project    string   `json:"project,omitempty"`
+	Status     string   `json:"status,omitempty"`
+	Path       string   `json:"path"`
+	Summary    string   `json:"summary"`
+	Hop        int      `json:"hop"`
+	Via        string   `json:"via,omitempty"`
+	Confidence string   `json:"confidence,omitempty"`
+	Backlinks  []string `json:"backlinks,omitempty"`
+}
+
+type CodeHit struct {
+	ID         string   `json:"id"`
+	Kind       string   `json:"kind"`
+	Name       string   `json:"name"`
+	Project    string   `json:"project,omitempty"`
+	Path       string   `json:"path"`
+	LineStart  int      `json:"line_start"`
+	LineEnd    int      `json:"line_end"`
+	Summary    string   `json:"summary,omitempty"`
+	Complexity string   `json:"complexity,omitempty"`
+	Layer      string   `json:"layer,omitempty"`
+	Hop        int      `json:"hop"`
+	Via        string   `json:"via,omitempty"`
+	Confidence string   `json:"confidence,omitempty"`
+	Callers    []string `json:"callers,omitempty"`
+}
+
+type BlastReport struct {
+	Target       string    `json:"target"`
+	MatchedNodes []Node    `json:"matched_nodes"`
+	Callers      []CodeHit `json:"callers"`
+	Importers    []string  `json:"importers"`
+	RelatedTests []string  `json:"related_tests"`
+	LinkedNotes  []NoteHit `json:"linked_notes"`
+}
+
+func Open(dbPath string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		return nil, fmt.Errorf("create index dir: %w", err)
+	}
+	dsn := dbPath
+	if !strings.Contains(dsn, "?") {
+		dsn += "?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db, dbPath: dbPath}
+	if err := s.migrate(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	stmts := []string{
+		`PRAGMA busy_timeout = 30000;`,
+		`PRAGMA journal_mode = WAL;`,
+		`PRAGMA synchronous = NORMAL;`,
+		`CREATE TABLE IF NOT EXISTS files (
+			path TEXT PRIMARY KEY,
+			scope TEXT NOT NULL,
+			sha256 TEXT NOT NULL,
+			indexed_at TEXT NOT NULL
+		);`,
+		`CREATE TABLE IF NOT EXISTS guardrails (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			project TEXT NOT NULL,
+			source_path TEXT NOT NULL,
+			title TEXT NOT NULL,
+			body TEXT NOT NULL
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_guardrails_project ON guardrails(project);`,
+		`CREATE INDEX IF NOT EXISTS idx_guardrails_path ON guardrails(source_path);`,
+		`CREATE TABLE IF NOT EXISTS nodes (
+			id TEXT PRIMARY KEY,
+			kind TEXT NOT NULL,
+			name TEXT NOT NULL,
+			title TEXT NOT NULL,
+			project TEXT NOT NULL,
+			path TEXT NOT NULL,
+			line_start INTEGER NOT NULL DEFAULT 0,
+			line_end INTEGER NOT NULL DEFAULT 0,
+			summary TEXT NOT NULL DEFAULT '',
+			body TEXT NOT NULL DEFAULT '',
+			tags TEXT NOT NULL DEFAULT '',
+			complexity TEXT NOT NULL DEFAULT '',
+			layer TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_nodes_path ON nodes(path);`,
+		`CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes(name COLLATE NOCASE);`,
+		`CREATE INDEX IF NOT EXISTS idx_nodes_title ON nodes(title COLLATE NOCASE);`,
+		`CREATE INDEX IF NOT EXISTS idx_nodes_project ON nodes(project COLLATE NOCASE);`,
+		`CREATE TABLE IF NOT EXISTS edges (
+			src_id TEXT NOT NULL,
+			dst_name TEXT NOT NULL,
+			dst_id TEXT NOT NULL DEFAULT '',
+			rel TEXT NOT NULL,
+			path TEXT NOT NULL,
+			line INTEGER NOT NULL DEFAULT 0,
+			weight REAL NOT NULL DEFAULT 1.0,
+			PRIMARY KEY (src_id, dst_name, rel, line)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_edges_dst_name ON edges(dst_name COLLATE NOCASE);`,
+		`CREATE INDEX IF NOT EXISTS idx_edges_dst_id ON edges(dst_id);`,
+		`CREATE TABLE IF NOT EXISTS layers (
+			id TEXT PRIMARY KEY,
+			project TEXT NOT NULL,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			node_ids TEXT NOT NULL DEFAULT '[]',
+			source_path TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_layers_project ON layers(project COLLATE NOCASE);`,
+		`CREATE TABLE IF NOT EXISTS tours (
+			id TEXT PRIMARY KEY,
+			project TEXT NOT NULL,
+			step_order INTEGER NOT NULL DEFAULT 1,
+			title TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			node_ids TEXT NOT NULL DEFAULT '[]',
+			source_path TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_tours_project ON tours(project COLLATE NOCASE);`,
+		`CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
+			node_id UNINDEXED,
+			kind,
+			name,
+			title,
+			project,
+			summary,
+			body,
+			tags,
+			tokenize = 'porter unicode61'
+		);`,
+	}
+	for _, q := range stmts {
+		if _, err := s.db.Exec(q); err != nil {
+			return fmt.Errorf("migrate schema: %w", err)
+		}
+	}
+
+	// Idempotent column migrations for existing databases
+	alterStmts := []string{
+		`ALTER TABLE nodes ADD COLUMN complexity TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE nodes ADD COLUMN layer TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE nodes ADD COLUMN status TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE edges ADD COLUMN weight REAL NOT NULL DEFAULT 1.0;`,
+	}
+	for _, aq := range alterStmts {
+		_, _ = s.db.Exec(aq)
+	}
+	// Purge deprecated external shadow nodes so Blueprint uses 100% live source AST
+	_, _ = s.db.Exec(`DELETE FROM nodes_fts WHERE node_id LIKE 'ua:%'`)
+	_, _ = s.db.Exec(`DELETE FROM nodes WHERE id LIKE 'ua:%' OR kind = 'concept'`)
+	_, _ = s.db.Exec(`DELETE FROM edges WHERE src_id LIKE 'ua:%' OR dst_id LIKE 'ua:%'`)
+	_, _ = s.db.Exec(`DELETE FROM layers WHERE id LIKE 'ua:%' OR id LIKE 'layer:%'`)
+	_, _ = s.db.Exec(`DELETE FROM tours WHERE id LIKE 'tour:%'`)
+	_, _ = s.db.Exec(`DELETE FROM files WHERE scope LIKE 'ua:%'`)
+	return s.migrateDirectives()
+}
+
+func (s *Store) FileHash(path string) (string, bool) {
+	var sum string
+	err := s.db.QueryRow(`SELECT sha256 FROM files WHERE path = ?`, path).Scan(&sum)
+	if err != nil {
+		return "", false
+	}
+	return sum, true
+}
+
+func (s *Store) ReplaceFileIndex(path, scope, sha256 string, nodes []Node, edges []Edge, guards []Guardrail) error {
+	_, existed := s.FileHash(path)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if existed {
+		if _, err := tx.Exec(`DELETE FROM nodes_fts WHERE node_id IN (SELECT id FROM nodes WHERE path = ?)`, path); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM nodes WHERE path = ?`, path); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM edges WHERE path = ?`, path); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM guardrails WHERE source_path = ?`, path); err != nil {
+			return err
+		}
+	}
+
+	stmtNode, err := tx.Prepare(`INSERT OR REPLACE INTO nodes(id, kind, name, title, project, path, line_start, line_end, summary, body, tags, complexity, layer, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmtNode.Close()
+
+	stmtFTS, err := tx.Prepare(`INSERT INTO nodes_fts(node_id, kind, name, title, project, summary, body, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmtFTS.Close()
+
+	for _, n := range nodes {
+		if _, err := stmtNode.Exec(n.ID, n.Kind, n.Name, n.Title, n.Project, n.Path, n.LineStart, n.LineEnd, n.Summary, n.Body, n.Tags, n.Complexity, n.Layer, n.Status); err != nil {
+			return err
+		}
+		if _, err := stmtFTS.Exec(n.ID, n.Kind, n.Name, n.Title, n.Project, n.Summary, n.Body, n.Tags); err != nil {
+			return err
+		}
+	}
+
+	stmtEdge, err := tx.Prepare(`INSERT OR IGNORE INTO edges(src_id, dst_name, dst_id, rel, path, line, weight) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmtEdge.Close()
+	for _, e := range edges {
+		w := e.Weight
+		if w <= 0 {
+			w = defaultEdgeWeight(e.Rel)
+		}
+		if _, err := stmtEdge.Exec(e.SrcID, e.DstName, e.DstID, e.Rel, e.Path, e.Line, w); err != nil {
+			return err
+		}
+	}
+
+	stmtGuard, err := tx.Prepare(`INSERT INTO guardrails(project, source_path, title, body) VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmtGuard.Close()
+	for _, g := range guards {
+		if _, err := stmtGuard.Exec(g.Project, g.SourcePath, g.Title, g.Body); err != nil {
+			return err
+		}
+	}
+
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO files(path, scope, sha256, indexed_at) VALUES (?, ?, ?, ?)`,
+		path, scope, sha256, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func (s *Store) SaveBlueprint(sourcePath, project string, layers []LayerRecord, tours []TourStep) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, _ = tx.Exec(`DELETE FROM layers WHERE source_path = ?`, sourcePath)
+	_, _ = tx.Exec(`DELETE FROM tours WHERE source_path = ?`, sourcePath)
+
+	stmtL, err := tx.Prepare(`INSERT OR REPLACE INTO layers(id, project, name, description, node_ids, source_path) VALUES (?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmtL.Close()
+	for _, l := range layers {
+		rawIDs, _ := json.Marshal(l.NodeIDs)
+		if _, err := stmtL.Exec(l.ID, project, l.Name, l.Description, string(rawIDs), sourcePath); err != nil {
+			return err
+		}
+	}
+
+	stmtT, err := tx.Prepare(`INSERT OR REPLACE INTO tours(id, project, step_order, title, description, node_ids, source_path) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmtT.Close()
+	for _, t := range tours {
+		rawIDs, _ := json.Marshal(t.NodeIDs)
+		if _, err := stmtT.Exec(t.ID, project, t.Order, t.Title, t.Description, string(rawIDs), sourcePath); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
+}
+
+func defaultEdgeWeight(rel string) float64 {
+	switch rel {
+	case "documents_code":
+		return 0.95
+	case "queries_table":
+		return 0.92
+	case "provides_endpoint", "calls_endpoint":
+		return 0.90
+	case "wikilink", "cites", "related":
+		return 0.82
+	case "calls":
+		return 0.74
+	case "contains", "exports", "categorized_under":
+		return 0.68
+	default:
+		return 0.58
+	}
+}
+
+// ResolveEdges links symbolic dst_name edges to concrete node IDs in O(N+E) time using in-memory hash maps + indexed batch updates.
+func (s *Store) ResolveEdges() error {
+	type cand struct {
+		id      string
+		kind    string
+		pathLen int
+	}
+	byKey := map[string][]cand{}
+	addCand := func(k string, c cand) {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k == "" {
+			return
+		}
+		byKey[k] = append(byKey[k], c)
+	}
+
+	nrows, err := s.db.Query(`SELECT id, kind, name, title, LENGTH(path) FROM nodes`)
+	if err != nil {
+		return err
+	}
+	for nrows.Next() {
+		var id, kind, name, title string
+		var plen int
+		if nrows.Scan(&id, &kind, &name, &title, &plen) == nil {
+			c := cand{id: id, kind: kind, pathLen: plen}
+			addCand(name, c)
+			if !strings.EqualFold(title, name) {
+				addCand(title, c)
+			}
+		}
+	}
+	nrows.Close()
+
+	type unresolvedPair struct {
+		dstName string
+		rel     string
+	}
+	var pairs []unresolvedPair
+	erows, err := s.db.Query(`SELECT DISTINCT dst_name, rel FROM edges WHERE dst_id = ''`)
+	if err != nil {
+		return err
+	}
+	for erows.Next() {
+		var dn, rel string
+		if erows.Scan(&dn, &rel) == nil {
+			pairs = append(pairs, unresolvedPair{dstName: dn, rel: rel})
+		}
+	}
+	erows.Close()
+	if len(pairs) == 0 {
+		return nil
+	}
+
+	pickBest := func(list []cand, rel string) string {
+		bestID := ""
+		bestRank := 99
+		bestLen := 1 << 30
+		for _, c := range list {
+			rank := 2
+			switch {
+			case rel == "wikilink" && c.kind == "note":
+				rank = 0
+			case rel == "queries_table" && c.kind == "table":
+				rank = 0
+			case (rel == "calls_endpoint" || rel == "provides_endpoint") && c.kind == "endpoint":
+				rank = 0
+			case rel == "documents_code" && c.kind != "note" && c.kind != "concept":
+				rank = 0
+			case c.kind != "concept":
+				rank = 1
+			}
+			if rank < bestRank || (rank == bestRank && c.pathLen < bestLen) {
+				bestRank = rank
+				bestLen = c.pathLen
+				bestID = c.id
+			}
+		}
+		return bestID
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`UPDATE edges SET dst_id = ? WHERE dst_id = '' AND dst_name = ? COLLATE NOCASE AND rel = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, p := range pairs {
+		cands := byKey[strings.ToLower(strings.TrimSpace(p.dstName))]
+		if len(cands) == 0 {
+			continue
+		}
+		if targetID := pickBest(cands, p.rel); targetID != "" {
+			if _, err := stmt.Exec(targetID, p.dstName, p.rel); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) PruneMissingFiles() (int, error) {
+	rows, err := s.db.Query(`SELECT path FROM files`)
+	if err != nil {
+		return 0, err
+	}
+	var stale []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err == nil {
+			if _, statErr := os.Stat(p); os.IsNotExist(statErr) {
+				stale = append(stale, p)
+			}
+		}
+	}
+	rows.Close()
+	for _, p := range stale {
+		_ = s.DeleteFileIndex(p)
+	}
+	return len(stale), nil
+}
+
+func (s *Store) DeleteFileIndex(absPath string) error {
+	_, _ = s.db.Exec(`DELETE FROM nodes_fts WHERE node_id IN (SELECT id FROM nodes WHERE path = ?)`, absPath)
+	_, _ = s.db.Exec(`DELETE FROM nodes WHERE path = ?`, absPath)
+	_, _ = s.db.Exec(`DELETE FROM edges WHERE path = ?`, absPath)
+	_, _ = s.db.Exec(`DELETE FROM guardrails WHERE source_path = ?`, absPath)
+	_, _ = s.db.Exec(`DELETE FROM layers WHERE source_path = ?`, absPath)
+	_, _ = s.db.Exec(`DELETE FROM tours WHERE source_path = ?`, absPath)
+	_, err := s.db.Exec(`DELETE FROM files WHERE path = ?`, absPath)
+	return err
+}
+
+func (s *Store) Stats() (Stats, error) {
+	st := Stats{DBPath: s.dbPath, ByKind: map[string]int{}}
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM files`).Scan(&st.Files)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM edges`).Scan(&st.Edges)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM guardrails`).Scan(&st.Guardrails)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM directives`).Scan(&st.Directives)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM layers`).Scan(&st.Layers)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM tours`).Scan(&st.Tours)
+
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM nodes WHERE kind = 'note' AND id LIKE 'note:%'`).Scan(&st.Notes)
+	rows, err := s.db.Query(`SELECT kind, COUNT(*) FROM nodes WHERE NOT (kind = 'note' AND id LIKE 'ua:%') AND kind != 'concept' GROUP BY kind`)
+	if err != nil {
+		return st, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var c int
+		if err := rows.Scan(&k, &c); err == nil {
+			st.ByKind[k] = c
+			if k != "note" {
+				st.CodeNodes += c
+			}
+		}
+	}
+	st.ByKind["note"] = st.Notes
+	return st, nil
+}
+
+func (s *Store) ListGuardrails(project string, limit int) ([]Guardrail, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	var rows *sql.Rows
+	var err error
+	if strings.TrimSpace(project) != "" {
+		rows, err = s.db.Query(`SELECT project, source_path, title, body FROM guardrails WHERE project LIKE ? COLLATE NOCASE LIMIT ?`, "%"+project+"%", limit)
+	} else {
+		rows, err = s.db.Query(`SELECT project, source_path, title, body FROM guardrails LIMIT ?`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Guardrail
+	for rows.Next() {
+		var g Guardrail
+		if err := rows.Scan(&g.Project, &g.SourcePath, &g.Title, &g.Body); err == nil {
+			out = append(out, g)
+		}
+	}
+	return out, nil
+}
+
+var ftsTokenRe = regexp.MustCompile(`[A-Za-z0-9_]{2,}`)
+
+func buildFTSQuery(raw string) string {
+	tokens := ftsTokenRe.FindAllString(raw, 12)
+	if len(tokens) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(tokens))
+	for _, t := range tokens {
+		parts = append(parts, fmt.Sprintf(`"%s"*`, strings.ToLower(t)))
+	}
+	return strings.Join(parts, " OR ")
+}
+
+func estimateTokens(s string) int {
+	return (len(s) + 3) / 4
+}
+
+// BuildContextPacket performs 3-Hop Cortical Spreading Activation across Markdown notes,
+// synthesized architectural summaries, AST functions, API endpoints, and SQL tables.
+func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPacket, error) {
+	if budget <= 0 {
+		budget = 1500
+	}
+	pkt := ContextPacket{
+		Query:       query,
+		Project:     project,
+		TokenBudget: budget,
+	}
+	used := 30
+
+	dirs, _ := s.ListDirectives(project)
+	for _, d := range dirs {
+		cost := estimateTokens(d.Title + " " + d.Body)
+		if used+cost > budget/4 && len(pkt.Directives) >= 3 {
+			break
+		}
+		pkt.Directives = append(pkt.Directives, d)
+		used += cost
+	}
+
+	guards, _ := s.ListGuardrails(project, 6)
+	for _, g := range guards {
+		cost := estimateTokens(g.Title + " " + g.Body)
+		if used+cost > budget*2/5 && len(pkt.Guardrails) > 0 {
+			break
+		}
+		pkt.Guardrails = append(pkt.Guardrails, g)
+		used += cost
+	}
+
+	ftsQ := buildFTSQuery(query)
+	if ftsQ == "" {
+		pkt.EstimatedTokens = used
+		return pkt, nil
+	}
+
+	type activationState struct {
+		node  Node
+		score float64
+		hop   int
+		via   string
+	}
+	activated := map[string]*activationState{}
+	var frontier []string
+
+	// Hop 0: FTS5 BM25 Seed Neurons (Notes + Code/UA Symbols)
+	seedSpecs := []struct {
+		kindCond string
+		limit    int
+		base     float64
+	}{
+		{"n.kind = 'note'", 6, 1.15},
+		{"n.kind != 'note'", 10, 1.0},
+	}
+
+	for _, sp := range seedSpecs {
+		qSQL := fmt.Sprintf(`
+			SELECT n.id, n.kind, n.name, n.title, n.project, n.path, n.line_start, n.line_end, n.summary, n.body, n.complexity, n.layer, n.status
+			FROM nodes_fts f
+			JOIN nodes n ON n.id = f.node_id
+			WHERE nodes_fts MATCH ? AND %s
+		`, sp.kindCond)
+		args := []any{ftsQ}
+		if strings.TrimSpace(project) != "" {
+			qSQL += ` AND n.project LIKE ? COLLATE NOCASE`
+			args = append(args, "%"+project+"%")
+		}
+		qSQL += fmt.Sprintf(` ORDER BY bm25(nodes_fts) LIMIT %d`, sp.limit)
+
+		rows, err := s.db.Query(qSQL, args...)
+		if err != nil {
+			continue
+		}
+		rank := 0
+		for rows.Next() {
+			var n Node
+			if rows.Scan(&n.ID, &n.Kind, &n.Name, &n.Title, &n.Project, &n.Path, &n.LineStart, &n.LineEnd, &n.Summary, &n.Body, &n.Complexity, &n.Layer, &n.Status) == nil {
+				if _, exists := activated[n.ID]; !exists {
+					score := sp.base - float64(rank)*0.04
+					activated[n.ID] = &activationState{
+						node:  n,
+						score: score,
+						hop:   0,
+						via:   "fts5 seed",
+					}
+					frontier = append(frontier, n.ID)
+				}
+				rank++
+			}
+		}
+		rows.Close()
+	}
+
+	pkt.Crawl.SeedNodes = len(frontier)
+	maxHopReached := 0
+	synapseCount := 0
+
+	// Hops 1..3: Spreading Activation along weighted outgoing & incoming synapses
+	decayPerHop := 0.68
+	for hop := 1; hop <= 3 && len(frontier) > 0; hop++ {
+		var nextFrontier []string
+		for _, curID := range frontier {
+			cur := activated[curID]
+			if cur == nil || cur.score < 0.22 {
+				continue
+			}
+
+			// Outgoing synapses (documents_code, queries_table, calls_endpoint, wikilink, calls)
+			orows, err := s.db.Query(`
+				SELECT n.id, n.kind, n.name, n.title, n.project, n.path, n.line_start, n.line_end, n.summary, n.body, n.complexity, n.layer, n.status, e.rel, e.weight
+				FROM edges e
+				JOIN nodes n ON n.id = e.dst_id
+				WHERE e.src_id = ? AND e.dst_id != ''
+				ORDER BY e.weight DESC
+				LIMIT 10
+			`, curID)
+			if err == nil {
+				for orows.Next() {
+					var nb Node
+					var rel string
+					var w float64
+					if orows.Scan(&nb.ID, &nb.Kind, &nb.Name, &nb.Title, &nb.Project, &nb.Path, &nb.LineStart, &nb.LineEnd, &nb.Summary, &nb.Body, &nb.Complexity, &nb.Layer, &nb.Status, &rel, &w) == nil {
+						if strings.TrimSpace(project) != "" && !strings.Contains(strings.ToLower(nb.Project), strings.ToLower(project)) {
+							continue
+						}
+						synapseCount++
+						propScore := cur.score * decayPerHop * maxFloat(w, 0.5)
+						if propScore < 0.20 {
+							continue
+						}
+						if existing, ok := activated[nb.ID]; ok {
+							existing.score += propScore * 0.35
+						} else if len(activated) < 72 {
+							activated[nb.ID] = &activationState{
+								node:  nb,
+								score: propScore,
+								hop:   hop,
+								via:   fmt.Sprintf("hop %d via %s (%s)", hop, cur.node.Name, rel),
+							}
+							nextFrontier = append(nextFrontier, nb.ID)
+							if hop > maxHopReached {
+								maxHopReached = hop
+							}
+						}
+					}
+				}
+				orows.Close()
+			}
+
+			// Incoming high-signal synapses (notes documenting this symbol, or callers invoking this endpoint/table)
+			if hop <= 2 {
+				irows, err := s.db.Query(`
+					SELECT n.id, n.kind, n.name, n.title, n.project, n.path, n.line_start, n.line_end, n.summary, n.body, n.complexity, n.layer, n.status, e.rel, e.weight
+					FROM edges e
+					JOIN nodes n ON n.id = e.src_id
+					WHERE e.dst_id = ? AND e.rel IN ('documents_code', 'queries_table', 'calls_endpoint', 'provides_endpoint', 'wikilink')
+					ORDER BY e.weight DESC
+					LIMIT 6
+				`, curID)
+				if err == nil {
+					for irows.Next() {
+						var nb Node
+						var rel string
+						var w float64
+						if irows.Scan(&nb.ID, &nb.Kind, &nb.Name, &nb.Title, &nb.Project, &nb.Path, &nb.LineStart, &nb.LineEnd, &nb.Summary, &nb.Body, &nb.Complexity, &nb.Layer, &nb.Status, &rel, &w) == nil {
+							if strings.TrimSpace(project) != "" && !strings.Contains(strings.ToLower(nb.Project), strings.ToLower(project)) {
+								continue
+							}
+							synapseCount++
+							propScore := cur.score * decayPerHop * maxFloat(w, 0.55)
+							if existing, ok := activated[nb.ID]; ok {
+								existing.score += propScore * 0.3
+							} else if len(activated) < 72 {
+								activated[nb.ID] = &activationState{
+									node:  nb,
+									score: propScore,
+									hop:   hop,
+									via:   fmt.Sprintf("hop %d <- %s (%s)", hop, cur.node.Name, rel),
+								}
+								nextFrontier = append(nextFrontier, nb.ID)
+								if hop > maxHopReached {
+									maxHopReached = hop
+								}
+							}
+						}
+					}
+					irows.Close()
+				}
+			}
+		}
+		frontier = nextFrontier
+	}
+
+	pkt.Crawl.HopsTraversed = maxHopReached
+	pkt.Crawl.ActivatedSynapses = synapseCount
+
+	ranked := make([]*activationState, 0, len(activated))
+	for _, st := range activated {
+		ranked = append(ranked, st)
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score > ranked[j].score
+		}
+		return ranked[i].hop < ranked[j].hop
+	})
+
+	touchedFiles := map[string]bool{}
+	for _, item := range ranked {
+		n := item.node
+		conf := "EXTRACTED"
+		if strings.Contains(item.via, "documents_code") {
+			conf = "INFERRED"
+		}
+		if n.Kind == "note" || n.Kind == "article" || n.Kind == "topic" {
+			summary := n.Summary
+			if summary == "" && len(n.Body) > 0 {
+				summary = truncateStr(n.Body, 260)
+			}
+			backlinks := s.noteBacklinks(n.ID, n.Name)
+			cost := estimateTokens(n.Title + " " + n.Path + " " + summary)
+			if used+cost > budget {
+				continue
+			}
+			if n.Path != "" {
+				touchedFiles[n.Path] = true
+			}
+			pkt.Notes = append(pkt.Notes, NoteHit{
+				ID:         n.ID,
+				Title:      n.Title,
+				Project:    n.Project,
+				Status:     n.Status,
+				Path:       n.Path,
+				Summary:    summary,
+				Hop:        item.hop,
+				Via:        item.via,
+				Confidence: conf,
+				Backlinks:  backlinks,
+			})
+			pkt.ActivatedIDs = append(pkt.ActivatedIDs, n.ID)
+			used += cost
+		} else {
+			callers := s.symbolCallers(n.Name, n.ID, 4)
+			cost := estimateTokens(n.Name + " " + n.Path + " " + n.Summary + strings.Join(callers, " "))
+			if used+cost > budget {
+				continue
+			}
+			if n.Path != "" {
+				touchedFiles[n.Path] = true
+			}
+			pkt.CodeSymbols = append(pkt.CodeSymbols, CodeHit{
+				ID:         n.ID,
+				Kind:       n.Kind,
+				Name:       n.Name,
+				Project:    n.Project,
+				Path:       n.Path,
+				LineStart:  n.LineStart,
+				LineEnd:    n.LineEnd,
+				Summary:    n.Summary,
+				Complexity: n.Complexity,
+				Layer:      n.Layer,
+				Hop:        item.hop,
+				Via:        item.via,
+				Confidence: conf,
+				Callers:    callers,
+			})
+			pkt.ActivatedIDs = append(pkt.ActivatedIDs, n.ID)
+			used += cost
+		}
+	}
+
+	var rawBytes int64
+	for fp := range touchedFiles {
+		if info, statErr := os.Stat(fp); statErr == nil {
+			rawBytes += info.Size()
+		}
+	}
+	pkt.EstimatedTokens = used
+	pkt.RawCorpusTokens = int(rawBytes / 4)
+	if pkt.EstimatedTokens > 0 && pkt.RawCorpusTokens > pkt.EstimatedTokens {
+		pkt.CompressionRatio = float64(pkt.RawCorpusTokens) / float64(pkt.EstimatedTokens)
+	}
+	return pkt, nil
+}
+
+func maxFloat(a, b float64) float64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func (s *Store) BlastRadius(target string) (BlastReport, error) {
+	rep := BlastReport{Target: target}
+	q := strings.TrimSpace(target)
+	if q == "" {
+		return rep, nil
+	}
+
+	rows, err := s.db.Query(`
+		SELECT id, kind, name, title, project, path, line_start, line_end, summary, complexity, layer
+		FROM nodes
+		WHERE name = ? COLLATE NOCASE
+		   OR path LIKE '%' || ?
+		   OR title = ? COLLATE NOCASE
+		LIMIT 12
+	`, q, q, q)
+	if err != nil {
+		return rep, err
+	}
+	var names []string
+	var ids []string
+	for rows.Next() {
+		var n Node
+		if err := rows.Scan(&n.ID, &n.Kind, &n.Name, &n.Title, &n.Project, &n.Path, &n.LineStart, &n.LineEnd, &n.Summary, &n.Complexity, &n.Layer); err == nil {
+			rep.MatchedNodes = append(rep.MatchedNodes, n)
+			names = append(names, n.Name)
+			ids = append(ids, n.ID)
+		}
+	}
+	rows.Close()
+	if len(names) == 0 {
+		names = []string{filepath.Base(q), q}
+	}
+
+	seenCallers := map[string]bool{}
+	seenTests := map[string]bool{}
+	seenImporters := map[string]bool{}
+	seenNotes := map[string]bool{}
+
+	for i, nm := range names {
+		var targetID string
+		if i < len(ids) {
+			targetID = ids[i]
+		}
+		erows, err := s.db.Query(`
+			SELECT n.id, n.kind, n.name, n.project, n.path, e.line, e.rel, n.title, n.summary
+			FROM edges e
+			JOIN nodes n ON n.id = e.src_id
+			WHERE e.dst_name = ? COLLATE NOCASE
+			   OR (? != '' AND e.dst_id = ?)
+			   OR e.dst_name LIKE '%' || ?
+			LIMIT 50
+		`, nm, targetID, targetID, nm)
+		if err != nil {
+			continue
+		}
+		for erows.Next() {
+			var id, kind, sname, proj, p, rel, title, summary string
+			var line int
+			if err := erows.Scan(&id, &kind, &sname, &proj, &p, &line, &rel, &title, &summary); err != nil {
+				continue
+			}
+			if isTestPath(p) && !seenTests[p] {
+				seenTests[p] = true
+				rep.RelatedTests = append(rep.RelatedTests, fmt.Sprintf("%s:%d", p, line))
+			}
+			switch {
+			case kind == "note":
+				if !seenNotes[id] {
+					seenNotes[id] = true
+					rep.LinkedNotes = append(rep.LinkedNotes, NoteHit{
+						ID:      id,
+						Title:   title,
+						Project: proj,
+						Path:    p,
+						Summary: summary,
+					})
+				}
+			case rel == "imports":
+				if !seenImporters[p] {
+					seenImporters[p] = true
+					rep.Importers = append(rep.Importers, p)
+				}
+			default:
+				key := fmt.Sprintf("%s:%d", p, line)
+				if !seenCallers[key] {
+					seenCallers[key] = true
+					rep.Callers = append(rep.Callers, CodeHit{
+						ID:        id,
+						Kind:      kind,
+						Name:      sname,
+						Project:   proj,
+						Path:      p,
+						LineStart: line,
+						Summary:   rel,
+					})
+				}
+			}
+		}
+		erows.Close()
+	}
+
+	return rep, nil
+}
+
+func (s *Store) noteBacklinks(noteID, noteName string) []string {
+	rows, err := s.db.Query(`
+		SELECT DISTINCT n.title
+		FROM edges e
+		JOIN nodes n ON n.id = e.src_id
+		WHERE e.rel = 'wikilink' AND (e.dst_id = ? OR e.dst_name = ? COLLATE NOCASE)
+		LIMIT 6
+	`, noteID, noteName)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var t string
+		if rows.Scan(&t) == nil {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (s *Store) symbolCallers(name, id string, limit int) []string {
+	rows, err := s.db.Query(`
+		SELECT DISTINCT n.name, e.path, e.line
+		FROM edges e
+		JOIN nodes n ON n.id = e.src_id
+		WHERE e.rel IN ('calls', 'queries_table', 'calls_endpoint') AND (e.dst_name = ? COLLATE NOCASE OR (? != '' AND e.dst_id = ?))
+		LIMIT ?
+	`, name, id, id, limit)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var caller, p string
+		var line int
+		if rows.Scan(&caller, &p, &line) == nil {
+			out = append(out, fmt.Sprintf("%s (%s:%d)", caller, filepath.Base(p), line))
+		}
+	}
+	return out
+}
+
+func isTestPath(p string) bool {
+	base := strings.ToLower(filepath.Base(p))
+	return strings.Contains(base, "_test.") ||
+		strings.Contains(base, ".test.") ||
+		strings.Contains(base, ".spec.") ||
+		strings.HasPrefix(base, "test_")
+}
+
+func truncateStr(s string, max int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "..."
+}

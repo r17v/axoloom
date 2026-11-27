@@ -1,0 +1,58 @@
+{
+  "nodes": [
+    {
+      "id": "g-checkout",
+      "type": "group",
+      "x": 40,
+      "y": 40,
+      "width": 760,
+      "height": 320,
+      "label": "Acme Checkout & Ledger Connectome"
+    },
+    {
+      "id": "n-spec",
+      "type": "text",
+      "x": 80,
+      "y": 110,
+      "width": 220,
+      "height": 140,
+      "text": "### Spec\n[[Checkout Architecture]]\n\nInteger-cent guardrail"
+    },
+    {
+      "id": "n-handler",
+      "type": "text",
+      "x": 360,
+      "y": 110,
+      "width": 200,
+      "height": 140,
+      "text": "### Service\n`HandleCaptureOrder`\n-> `CapturePayment`"
+    },
+    {
+      "id": "n-ledger",
+      "type": "text",
+      "x": 600,
+      "y": 110,
+      "width": 170,
+      "height": 140,
+      "text": "### SQL Storage\n`payment_ledger`\n`IssueOrderRefund`"
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "fromNode": "n-spec",
+      "fromSide": "right",
+      "toNode": "n-handler",
+      "toSide": "left",
+      "label": "governs"
+    },
+    {
+      "id": "e2",
+      "fromNode": "n-handler",
+      "fromSide": "right",
+      "toNode": "n-ledger",
+      "toSide": "left",
+      "label": "writes"
+    }
+  ]
+}

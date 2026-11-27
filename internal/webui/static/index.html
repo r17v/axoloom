@@ -1,0 +1,989 @@
+<!doctype html>
+<html lang="en" data-axl-theme="neutral">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Sovereign Markdown knowledge vault, live AST code graph, and MCP context brain for AI agents.">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem("color-scheme") ?? "light dark";
+      const savedTheme = localStorage.getItem("axl-surface-theme");
+      if (savedTheme) document.documentElement.dataset.axlTheme = savedTheme;
+    } catch (_) {}
+  </script>
+  <title>Axoloom Workspace</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="app-shell" class="axl-shell" data-surface="overview" data-sidebar-collapsed="false" data-mobile-tab="overview">
+    <!-- Top Command & Agentic State Bar -->
+    <header class="axl-topbar">
+      <div class="axl-topbar-left">
+        <button type="button" id="toggle-sidebar-btn" class="axl-btn axl-btn-icon axl-desktop-only" aria-label="Toggle vault explorer sidebar" title="Toggle vault sidebar">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><line x1="5.5" y1="2.5" x2="5.5" y2="13.5" stroke="currentColor" stroke-width="1.4"/></svg>
+        </button>
+        <div class="axl-brand" aria-label="Axoloom">
+          <svg class="axl-brand-mark" viewBox="-39.760 -39.760 725.520 647.520" width="26" height="24" aria-hidden="true"><g fill="currentColor" fill-rule="evenodd"><path d="M 192.108 566.918 C 179.310 564.405 167.741 555.415 161.895 543.439 C 158.667 536.826 158.508 535.978 158.504 525.406 C 158.500 514.312 158.500 514.312 163.184 504.877 C 184.208 462.526 229.390 430.487 281.770 420.787 C 300.064 417.399 336.080 417.631 355.500 421.263 C 363.200 422.702 373.146 424.550 377.603 425.368 C 451.171 438.870 509.767 412.764 539.638 353.177 C 578.029 276.597 557.157 173.285 491.704 115.911 C 443.986 74.082 383.742 60.096 335.121 79.559 C 318.164 86.347 302.731 97.984 289.864 113.687 C 282.496 122.678 282.296 122.733 268.714 119.433 C 219.341 107.439 171.898 134.079 159.964 180.500 C 158.249 187.168 157.949 191.041 158.162 203.764 C 158.470 222.219 158.796 221.696 144.664 225.412 C 105.907 235.603 77.904 262.457 66.363 300.500 C 62.556 313.051 62.262 336.228 65.757 348.285 C 76.670 385.937 110.067 411.715 151.726 414.643 C 169.086 415.864 169.702 422.078 154.294 440.561 C 142.700 454.470 129.578 460.480 111.000 460.391 C 68.280 460.185 24.147 424.162 8.226 376.500 C -4.414 338.658 -1.200 297.304 17.244 260.500 C 32.666 229.726 61.168 200.554 90.066 185.967 C 95.675 183.135 95.895 182.874 96.539 178.268 C 106.504 107.012 167.311 55.000 240.650 55.000 L 253.156 55.000 261.828 46.960 C 303.966 7.894 362.324 -7.301 427.000 3.953 C 542.649 24.077 631.610 122.781 644.456 245.222 C 646.817 267.731 646.773 525.001 644.407 533.068 C 630.733 579.676 560.132 579.540 546.567 532.880 C 545.268 528.412 544.914 521.356 544.729 496.250 L 544.500 465.155 540.500 468.535 C 490.444 510.830 432.846 524.010 356.000 510.754 C 299.718 501.045 263.566 512.036 241.483 545.569 C 229.558 563.678 212.707 570.964 192.108 566.918 Z M 176.500 385.653 C 149.410 378.640 143.802 346.733 166.964 331.405 C 178.940 323.480 196.639 324.905 207.037 334.632 L 211.819 339.104 225.866 332.067 C 250.748 319.602 282.306 300.228 314.375 277.730 C 327.250 268.697 327.250 268.697 324.875 266.855 C 310.371 255.607 285.458 239.611 270.576 231.992 L 260.260 226.710 255.454 230.380 C 245.237 238.181 230.934 239.863 219.466 234.613 C 192.563 222.297 196.712 186.899 225.933 179.434 C 245.716 174.380 265.868 187.949 266.521 206.764 L 266.745 213.211 278.622 219.430 C 295.989 228.523 314.977 240.781 336.689 256.916 L 339.878 259.286 363.189 243.767 C 384.747 229.415 404.793 217.035 419.500 208.991 L 425.500 205.709 425.500 197.104 C 425.500 177.932 438.665 165.513 459.000 165.504 C 473.470 165.498 484.329 171.505 490.033 182.670 C 493.779 190.004 493.654 204.537 489.788 211.113 C 479.701 228.271 455.404 233.212 438.165 221.611 L 433.123 218.218 421.024 225.107 C 400.200 236.965 355.153 266.325 353.378 269.197 C 353.078 269.683 353.883 270.914 355.166 271.932 C 356.450 272.951 370.709 285.670 386.853 300.197 L 416.206 326.610 421.353 324.055 C 429.289 320.116 444.123 320.297 452.290 324.432 C 479.694 338.308 474.771 375.213 444.520 382.678 C 417.217 389.416 394.518 364.056 405.387 338.958 C 405.872 337.838 401.219 333.053 388.370 321.458 C 363.591 299.097 341.716 279.922 340.313 279.333 C 339.661 279.059 332.011 283.769 323.313 289.800 C 286.624 315.241 261.412 330.789 235.319 344.064 L 217.808 352.973 217.448 358.176 C 216.135 377.166 195.974 390.695 176.500 385.653 Z"/></g></svg>
+          <svg class="axl-brand-wordmark" viewBox="-20.520 -20.520 964.040 212.040" width="84" height="19" role="img" aria-label="Axoloom"><g fill="currentColor" fill-rule="evenodd"><path d="M 330.512 169.386 C 284.454 158.252 268.288 99.931 301.854 65.995 C 314.637 53.070 328.957 47.427 348.500 47.614 C 376.173 47.879 398.466 63.541 407.869 89.324 C 411.682 99.780 411.657 120.147 407.818 130.242 C 400.262 150.112 384.715 164.197 364.540 169.448 C 357.027 171.404 338.722 171.370 330.512 169.386 Z M 363.375 140.519 C 383.903 130.133 388.288 101.228 371.830 84.780 C 355.055 68.014 326.314 73.156 316.204 94.730 C 312.577 102.470 312.305 116.857 315.648 124.122 C 319.449 132.384 327.100 139.400 335.882 142.677 C 342.336 145.084 356.557 143.968 363.375 140.519 Z M 514.000 169.429 C 474.860 159.186 456.104 117.617 474.126 81.058 C 492.943 42.886 548.066 35.484 577.454 67.182 C 609.519 101.768 593.104 157.903 547.540 169.485 C 539.973 171.408 521.445 171.377 514.000 169.429 Z M 545.500 141.049 C 567.062 130.484 571.933 101.848 555.043 84.957 C 539.910 69.825 514.387 71.963 502.621 89.349 C 489.636 108.535 497.112 133.482 518.500 142.336 C 524.723 144.912 539.006 144.231 545.500 141.049 Z M 650.000 169.429 C 608.644 158.606 589.908 110.943 613.048 75.426 C 635.023 41.697 685.975 37.543 713.503 67.235 C 745.476 101.722 729.048 157.774 683.540 169.468 C 675.986 171.410 657.485 171.388 650.000 169.429 Z M 681.849 141.114 C 684.242 139.873 688.170 137.041 690.579 134.820 C 704.677 121.825 704.207 95.892 689.646 83.429 C 682.176 77.035 677.695 75.500 666.500 75.500 C 657.428 75.500 656.034 75.759 651.475 78.286 C 623.275 93.924 626.619 133.166 657.000 143.121 C 662.032 144.770 677.157 143.548 681.849 141.114 Z M 3.763 167.435 C -2.314 164.138 -2.798 165.848 17.496 119.000 C 26.431 98.375 40.118 66.611 47.912 48.413 C 59.586 21.155 62.735 14.688 65.791 11.706 C 74.691 3.019 88.401 2.878 97.507 11.381 C 101.671 15.269 103.628 19.497 132.459 86.896 C 151.803 132.116 163.000 159.495 163.000 161.574 C 163.000 167.197 159.503 169.001 148.615 168.995 C 135.009 168.987 135.060 169.035 125.898 147.428 L 118.296 129.500 81.587 129.500 L 44.879 129.500 37.222 147.397 C 28.034 168.872 27.890 169.011 15.000 168.956 C 9.439 168.932 5.554 168.406 3.763 167.435 Z M 106.000 100.564 C 106.000 99.581 83.467 43.665 82.249 41.624 C 81.961 41.142 81.069 42.267 80.266 44.124 C 78.641 47.883 63.000 86.265 59.432 95.250 L 57.149 101.000 81.574 101.000 C 95.008 101.000 106.000 100.804 106.000 100.564 Z M 174.303 167.803 C 171.414 166.407 169.780 161.708 171.036 158.405 C 171.563 157.018 179.721 145.448 189.164 132.692 C 198.607 119.936 206.333 109.026 206.333 108.446 C 206.333 107.867 198.843 97.618 189.688 85.670 C 168.281 57.734 168.888 58.958 173.923 53.923 C 176.702 51.144 177.271 51.000 185.473 51.000 C 197.378 51.000 198.029 51.470 211.431 69.743 C 227.365 91.469 225.900 89.788 227.312 87.970 C 227.965 87.129 233.732 79.479 240.127 70.970 C 255.458 50.571 254.166 51.575 265.630 51.153 C 276.039 50.769 279.254 51.909 281.045 56.618 C 282.411 60.212 281.946 60.902 252.159 99.500 C 249.188 103.350 246.547 107.042 246.289 107.704 C 246.032 108.366 250.949 115.791 257.216 124.204 C 281.536 156.849 282.000 157.544 282.000 161.318 C 282.000 167.014 278.579 169.000 268.766 169.000 C 257.050 169.000 256.477 168.561 240.634 147.464 C 233.008 137.309 226.408 129.000 225.968 129.000 C 225.528 129.000 218.890 137.451 211.216 147.780 C 202.852 159.036 196.190 167.048 194.584 167.780 C 191.334 169.261 177.353 169.277 174.303 167.803 Z M 429.020 167.766 C 423.926 165.085 424.031 166.820 424.015 84.899 C 424.000 5.823 424.132 3.070 428.039 0.979 C 431.652 -0.955 448.767 -0.233 450.944 1.944 C 454.043 5.043 454.097 6.639 453.791 87.223 C 453.450 177.202 454.930 168.304 440.223 168.785 C 434.471 168.973 430.655 168.626 429.020 167.766 Z M 748.315 167.993 C 747.114 167.509 745.624 166.167 745.006 165.010 C 743.543 162.277 743.602 90.738 745.073 84.175 C 752.930 49.114 802.400 35.127 829.663 60.257 L 833.953 64.211 838.726 60.002 C 860.203 41.061 897.322 44.131 913.561 66.191 C 922.509 78.345 922.460 78.041 922.793 123.753 C 923.144 172.050 924.067 169.000 909.101 169.000 C 901.042 169.000 899.821 168.750 897.306 166.588 L 894.500 164.176 894.000 127.838 C 893.517 92.701 893.427 91.363 891.279 87.347 C 882.471 70.876 859.304 71.246 850.367 88.000 C 848.672 91.177 848.454 94.857 848.000 127.838 L 847.500 164.176 844.694 166.588 C 840.137 170.505 826.035 170.189 821.923 166.077 L 819.000 163.154 819.000 129.758 C 819.000 103.083 818.700 95.353 817.510 91.345 C 812.695 75.132 791.332 69.707 779.802 81.769 C 773.337 88.534 773.546 87.134 773.000 127.338 L 772.500 164.176 769.694 166.588 C 766.696 169.166 753.395 170.040 748.315 167.993 Z"/></g></svg>
+        </div>
+
+        <div class="axl-project-lock-wrap">
+          <label for="project-lock-select" class="sr-only">Project context lock</label>
+          <select id="project-lock-select" class="axl-select" title="Single-project context lock">
+            <option value="">All projects (unlocked)</option>
+          </select>
+        </div>
+
+        <div class="axl-agentic-strip axl-desktop-only" aria-label="Agentic system status">
+          <span id="agent-state-badge" class="axl-state-pill" data-state="ready">Agent ready</span>
+          <button type="button" id="guardrail-pill-btn" class="axl-meta-chip" title="Inspect active project guardrails">0 guardrails</button>
+        </div>
+      </div>
+
+      <div class="axl-topbar-actions" role="toolbar" focusgroup="toolbar wrap" aria-label="Workspace actions">
+        <button type="button" id="open-search-btn" class="axl-btn axl-search-trigger" aria-label="Search vault notes and AST symbols">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="10.4" y1="10.4" x2="14" y2="14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <span>Search vault &amp; AST</span>
+          <kbd class="axl-kbd">Cmd+K</kbd>
+        </button>
+
+        <span role="separator" aria-orientation="vertical" class="axl-toolbar-sep axl-desktop-only"></span>
+
+        <div role="group" aria-label="Create, clip, and sync" class="axl-toolbar-group">
+          <button type="button" id="open-new-note-btn" class="axl-btn axl-btn-ghost axl-btn-compact" title="Create a new Markdown note">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><line x1="8" y1="3" x2="8" y2="13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="3" y1="8" x2="13" y2="8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <span class="axl-btn-label">New note</span>
+          </button>
+          <button type="button" id="open-clip-btn" class="axl-btn axl-btn-ghost axl-btn-compact" title="Clip web article or documentation into vault">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6.8 9.2l2.4-2.4M5.4 10.6l-1.3 1.3a2.4 2.4 0 0 1-3.4-3.4l2.1-2.1a2.4 2.4 0 0 1 3.4 0M10.6 5.4l1.3-1.3a2.4 2.4 0 0 1 3.4 3.4l-2.1 2.1a2.4 2.4 0 0 1-3.4 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+            <span class="axl-btn-label">Clip URL</span>
+          </button>
+          <button type="button" id="reindex-btn" class="axl-btn axl-btn-ghost axl-btn-compact" title="Run incremental SHA-256 sync">
+            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><polyline points="13.5 2.5 13.5 5.2 10.8 5.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span class="axl-btn-label">Sync</span>
+          </button>
+        </div>
+
+        <span role="separator" aria-orientation="vertical" class="axl-toolbar-sep axl-desktop-only"></span>
+
+        <div role="group" aria-label="Appearance" class="axl-toolbar-group">
+          <label for="surface-theme-select" class="sr-only">Surface palette</label>
+          <select id="surface-theme-select" class="axl-select axl-select-compact" title="Select surface theme">
+            <option value="neutral">Axoloom</option>
+            <option value="cobalt">Cobalt</option>
+            <option value="stone">Stone</option>
+            <option value="matcha">Matcha</option>
+            <option value="butter">Butter</option>
+          </select>
+          <button type="button" id="theme-toggle-btn" class="axl-btn axl-btn-icon" aria-label="Toggle light and dark color scheme" title="Switch light or dark mode">
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 1.8a6.2 6.2 0 1 0 6.2 6.2A4.8 4.8 0 0 1 8 1.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <p id="live-announcer" class="sr-only" role="status" aria-live="polite"></p>
+
+    <!-- Main Workbench Body: Activity Rail + Nested Vault Tree + Active Surface Stage -->
+    <div id="workspace-grid" class="axl-workbench">
+      <!-- Left Activity Rail -->
+      <aside class="axl-rail" role="toolbar" aria-orientation="vertical" focusgroup="toolbar wrap block" aria-label="Primary workspace views">
+        <button type="button" class="axl-rail-btn" data-surface-btn="overview" aria-pressed="true" aria-label="Command overview and charts" title="Command overview">
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="2.5" y="11" width="6.5" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="11" width="6.5" height="6.5" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+          <span class="axl-rail-label">Overview</span>
+        </button>
+
+        <button type="button" class="axl-rail-btn" data-surface-btn="vault" aria-pressed="false" aria-label="Note reader and Markdown editor" title="Reader and editor">
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M4 3.5h8.5L16 7v9.5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-12a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><polyline points="12 3.5 12 7.5 16 7.5" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="6" y1="10.5" x2="13" y2="10.5" stroke="currentColor" stroke-width="1.4"/><line x1="6" y1="13.5" x2="11" y2="13.5" stroke="currentColor" stroke-width="1.4"/></svg>
+          <span class="axl-rail-label">Reader</span>
+        </button>
+
+        <button type="button" class="axl-rail-btn" data-surface-btn="bases" aria-pressed="false" aria-label="Vault database tables and status Kanban" title="Bases database &amp; Kanban">
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="3" width="15" height="14" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="2.5" y1="7.5" x2="17.5" y2="7.5" stroke="currentColor" stroke-width="1.4"/><line x1="8" y1="7.5" x2="8" y2="17" stroke="currentColor" stroke-width="1.4"/><line x1="13" y1="7.5" x2="13" y2="17" stroke="currentColor" stroke-width="1.4"/></svg>
+          <span class="axl-rail-label">Bases</span>
+        </button>
+
+        <button type="button" class="axl-rail-btn" data-surface-btn="canvas" aria-pressed="false" aria-label="Visual JSON Canvas whiteboard" title="Visual Canvas (.canvas)">
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="3" width="6.5" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="12" width="6.5" height="5" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9 5.5h3a2 2 0 0 1 2 2V12" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+          <span class="axl-rail-label">Canvas</span>
+        </button>
+
+        <button type="button" class="axl-rail-btn" data-surface-btn="graph" aria-pressed="false" aria-label="Synaptic connectome, cortical blueprint, and drift radar" title="Synaptic connectome">
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="5" cy="6" r="2.3" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="15" cy="5" r="2.3" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="10" cy="15" r="2.5" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="7.1" y1="5.8" x2="12.8" y2="5.2" stroke="currentColor" stroke-width="1.4"/><line x1="6" y1="8" x2="8.8" y2="13" stroke="currentColor" stroke-width="1.4"/><line x1="13.8" y1="7" x2="11.2" y2="13" stroke="currentColor" stroke-width="1.4"/></svg>
+          <span class="axl-rail-label">Brain</span>
+        </button>
+
+        <button type="button" class="axl-rail-btn" data-surface-btn="git" aria-pressed="false" aria-label="Git source control and unified diff viewer" title="Git source control">
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="6" cy="5" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="6" cy="15" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="14" cy="10" r="2" fill="none" stroke="currentColor" stroke-width="1.5"/><line x1="6" y1="7" x2="6" y2="13" stroke="currentColor" stroke-width="1.5"/><path d="M6 7c0 3 6 3 6 3" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+          <span class="axl-rail-label">Git</span>
+        </button>
+
+        <button type="button" class="axl-rail-btn" data-surface-btn="agent" aria-pressed="false" aria-label="Universal harness sync, standing directives, and MCP brain" title="Universal agent brain">
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5l6.5 3.6v7.8L10 17.5l-6.5-3.6V6.1L10 2.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+          <span class="axl-rail-label">Agent</span>
+        </button>
+      </aside>
+
+      <!-- Nested Collapsible Vault Explorer Sidebar -->
+      <aside class="axl-pane-tree" aria-label="Vault notes explorer">
+        <div class="axl-pane-header">
+          <div class="axl-pane-title-group">
+            <h2 id="vault-pane-title" class="axl-pane-title">Knowledge vault</h2>
+            <span id="note-count-label" class="axl-count-pill">0</span>
+          </div>
+          <div class="axl-tree-tools">
+            <button type="button" id="expand-all-btn" class="axl-icon-mini" aria-label="Expand all folders" title="Expand all folders">
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><polyline points="4 6 8 2.5 12 6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><polyline points="4 10 8 13.5 12 10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <button type="button" id="collapse-all-btn" class="axl-icon-mini" aria-label="Collapse all folders" title="Collapse all folders">
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><polyline points="4 3 8 6.5 12 3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><polyline points="4 13 8 9.5 12 13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="axl-filter-wrap">
+          <input type="search" id="tree-filter-input" class="axl-input" placeholder="Filter folders or notes…" aria-label="Filter notes">
+        </div>
+
+        <div id="vault-tree-container" class="axl-tree-scroll" role="tree" aria-label="Markdown folder hierarchy">
+          <p class="axl-empty-hint">Loading vault index…</p>
+        </div>
+      </aside>
+
+      <!-- Stage 1: Workspace Overview (Flush Workbench Layout) -->
+      <main id="surface-overview" class="axl-stage axl-stage-workbench" aria-label="Workspace overview and architecture analytics">
+        <div class="axl-view-bar">
+          <div class="axl-view-bar-left">
+            <h1 id="ov-vault-heading" class="axl-view-title">Workspace</h1>
+            <span id="ov-vault-subtitle" class="axl-panel-meta">Live AST &amp; Markdown index</span>
+          </div>
+          <div class="axl-toolbar-group">
+            <button type="button" id="ov-open-graph-btn" class="axl-btn axl-btn-ghost axl-btn-compact">Open connectome</button>
+            <button type="button" id="ov-open-agent-btn" class="axl-btn axl-btn-primary axl-btn-compact">Test MCP packet</button>
+          </div>
+        </div>
+
+        <!-- Hairline Metric Strip (100% Real SQLite Counts) -->
+        <section class="axl-metric-strip" aria-label="Indexed workspace metrics">
+          <div class="axl-metric-cell">
+            <span class="axl-metric-label">Knowledge notes</span>
+            <strong id="ov-stat-notes" class="axl-metric-val">0</strong>
+            <span id="ov-stat-files" class="axl-metric-sub">0 indexed files</span>
+          </div>
+          <div class="axl-metric-cell">
+            <span class="axl-metric-label">AST symbols</span>
+            <strong id="ov-stat-code" class="axl-metric-val">0</strong>
+            <span id="ov-stat-repos" class="axl-metric-sub">0 repositories</span>
+          </div>
+          <div class="axl-metric-cell">
+            <span class="axl-metric-label">Graph edges</span>
+            <strong id="ov-stat-edges" class="axl-metric-val">0</strong>
+            <span id="ov-stat-weave" class="axl-metric-sub">0 cross-domain links</span>
+          </div>
+          <div class="axl-metric-cell">
+            <span class="axl-metric-label">Armed guardrails</span>
+            <strong id="ov-stat-guards" class="axl-metric-val">0</strong>
+            <span class="axl-metric-sub">Injected first in MCP</span>
+          </div>
+        </section>
+
+        <div class="axl-workbench-scroll">
+          <div class="axl-overview-inner">
+            <!-- Operational Pulse: Cross-Device Handoffs & Live Git / Doc Drift -->
+            <section class="axl-charts-grid" aria-label="Operational handoffs and live drift radar">
+              <div class="axl-panel">
+                <div class="axl-panel-head">
+                  <h2 class="axl-panel-title">Cross-device handoffs</h2>
+                  <span id="ov-handoffs-count" class="axl-panel-meta">0 channels</span>
+                </div>
+                <ul id="ov-handoffs-list" class="axl-hub-list"></ul>
+              </div>
+
+              <div class="axl-panel">
+                <div class="axl-panel-head">
+                  <h2 class="axl-panel-title">Working-tree &amp; doc drift</h2>
+                  <span id="ov-drift-count" class="axl-panel-meta">0 signals</span>
+                </div>
+                <ul id="ov-drift-list" class="axl-hub-list"></ul>
+              </div>
+            </section>
+
+            <!-- Project Isolation Matrix & Top Architectural Hubs -->
+            <section class="axl-ov-columns">
+              <div class="axl-panel">
+                <div class="axl-panel-head">
+                  <h2 class="axl-panel-title">Project scopes</h2>
+                  <span class="axl-panel-meta">Select to lock context</span>
+                </div>
+                <div class="axl-table-scroll axl-flush-table">
+                  <table class="axl-data-table">
+                    <thead>
+                      <tr>
+                        <th>Project</th>
+                        <th>Notes</th>
+                        <th>AST</th>
+                        <th>Weave</th>
+                        <th>Guards</th>
+                        <th>Scope</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ov-projects-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="axl-panel">
+                <div class="axl-panel-head">
+                  <h2 class="axl-panel-title">High-degree hubs</h2>
+                  <span class="axl-panel-meta">Most connected nodes</span>
+                </div>
+                <ul id="ov-hubs-list" class="axl-hub-list"></ul>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+
+      <!-- Stage 2: Reader, Split Markdown Editor & Local Graph Inspector -->
+      <div id="surface-vault" class="axl-stage axl-stage-vault" hidden>
+        <main class="axl-pane-main">
+          <div class="axl-doc-toolbar">
+            <div class="axl-doc-meta">
+              <span id="active-doc-project" class="axl-project-badge" hidden>root</span>
+              <span id="active-doc-path" class="axl-doc-path">Select a note from the vault</span>
+            </div>
+            <div class="axl-toolbar-right" role="toolbar" focusgroup="toolbar wrap" aria-label="Note editor controls">
+              <span id="save-status" class="axl-save-status" data-dirty="false">Saved</span>
+              <div class="axl-mode-group" role="group" aria-label="Editor view mode">
+                <button type="button" class="axl-mode-btn" data-view-mode="read" aria-pressed="true">Read</button>
+                <button type="button" class="axl-mode-btn" data-view-mode="split" aria-pressed="false">Split</button>
+                <button type="button" class="axl-mode-btn" data-view-mode="edit" aria-pressed="false">Edit</button>
+              </div>
+              <button type="button" id="insert-template-btn" class="axl-btn axl-btn-compact" title="Insert structured AI-ready template into editor">Template</button>
+              <button type="button" id="open-note-graph-btn" class="axl-btn axl-btn-compact" title="Inspect this note in the full interactive graph">Focus graph</button>
+              <button type="button" id="move-note-btn" class="axl-btn axl-btn-compact" title="Move or rename this note" hidden>Move</button>
+              <button type="button" id="delete-note-btn" class="axl-btn axl-btn-danger axl-btn-compact" title="Move this note safely to trash" hidden>Delete</button>
+              <button type="button" id="save-note-btn" class="axl-btn axl-btn-primary axl-btn-compact" hidden>Save</button>
+            </div>
+          </div>
+
+          <div id="doc-stage" class="axl-doc-stage" data-mode="read">
+            <div class="axl-editor-wrap">
+              <div id="editor-autocomplete" class="axl-autocomplete-bar" role="listbox" aria-label="Inline WikiLink and AST symbol suggestions" hidden></div>
+              <label for="markdown-editor" class="sr-only">Markdown source editor</label>
+              <textarea id="markdown-editor" class="axl-editor" spellcheck="false" placeholder="Write Markdown with [[WikiLinks]], `CodeSymbol` references, or paste screenshots (Cmd+V)…"></textarea>
+            </div>
+            <div class="axl-reader-wrap">
+              <div id="note-guardrail-banner" class="axl-note-guards" hidden></div>
+              <article id="markdown-preview" class="axl-article">
+                <h1>Select a note</h1>
+                <p>Choose any note from the folder hierarchy on the left or press <code>Cmd+K</code> to jump to architecture notes and AST symbols.</p>
+              </article>
+            </div>
+          </div>
+        </main>
+
+        <!-- Right Context Sidebar with Local Ego-Graph Mini-Canvas & Document Outline -->
+        <aside class="axl-pane-context" aria-label="Local graph, outline, woven AST symbols, and backlinks">
+          <section id="ctx-outline-section" class="axl-ctx-section" hidden>
+            <div class="axl-ctx-heading">
+              <h2 class="axl-ctx-title">Document outline</h2>
+              <span id="ctx-outline-count" class="axl-count-pill">0</span>
+            </div>
+            <ul id="ctx-outline-list" class="axl-outline-list"></ul>
+          </section>
+
+          <section class="axl-ctx-section">
+            <div class="axl-ctx-heading">
+              <h2 class="axl-ctx-title">Local neighborhood graph</h2>
+              <button type="button" id="expand-local-graph-btn" class="axl-link-btn">Expand</button>
+            </div>
+            <div id="local-graph-box" class="axl-local-graph-wrap">
+              <canvas id="local-graph-canvas" class="axl-local-canvas" aria-label="Local note and AST neighborhood graph"></canvas>
+            </div>
+          </section>
+
+          <section id="ctx-stale-section" class="axl-ctx-section" hidden>
+            <div class="axl-ctx-heading">
+              <h2 class="axl-ctx-title">Doc-to-code drift</h2>
+              <span id="ctx-stale-count" class="axl-count-pill">0</span>
+            </div>
+            <ul id="ctx-stale-list" class="axl-ctx-list"></ul>
+          </section>
+
+          <section class="axl-ctx-section">
+            <div class="axl-ctx-heading">
+              <h2 class="axl-ctx-title">Woven AST symbols</h2>
+              <span id="ctx-code-count" class="axl-count-pill">0</span>
+            </div>
+            <ul id="ctx-code-list" class="axl-ctx-list"></ul>
+          </section>
+
+          <section class="axl-ctx-section">
+            <div class="axl-ctx-heading">
+              <h2 class="axl-ctx-title">Incoming backlinks</h2>
+              <span id="ctx-backlink-count" class="axl-count-pill">0</span>
+            </div>
+            <ul id="ctx-backlink-list" class="axl-ctx-list"></ul>
+          </section>
+
+          <section class="axl-ctx-section">
+            <div class="axl-ctx-heading">
+              <h2 class="axl-ctx-title">Outgoing WikiLinks</h2>
+              <span id="ctx-outlink-count" class="axl-count-pill">0</span>
+            </div>
+            <ul id="ctx-outlink-list" class="axl-ctx-list"></ul>
+          </section>
+        </aside>
+      </div>
+
+      <!-- Stage 3: Synaptic Connectome (3 Cognitive Lenses: Neural | Blueprint | Drift & Diff) -->
+      <div id="surface-graph" class="axl-stage axl-stage-graph" hidden>
+        <div class="axl-graph-main">
+          <div class="axl-graph-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="Connectome cognitive lenses and filter controls">
+            <div class="axl-mode-group" role="group" aria-label="Connectome cognitive lens">
+              <button type="button" class="axl-mode-btn" data-graph-layout="neural" aria-pressed="true">Neural</button>
+              <button type="button" class="axl-mode-btn" data-graph-layout="layers" aria-pressed="false">Blueprint</button>
+              <button type="button" class="axl-mode-btn" data-graph-layout="drift" aria-pressed="false">Drift &amp; diff</button>
+            </div>
+
+            <div class="axl-graph-filters" role="group" aria-label="Filter neuron kinds">
+              <button type="button" class="axl-chip-toggle" data-kind-toggle="note" aria-pressed="true">Notes</button>
+              <button type="button" class="axl-chip-toggle" data-kind-toggle="function" aria-pressed="true">Functions</button>
+              <button type="button" class="axl-chip-toggle" data-kind-toggle="endpoint" aria-pressed="true">Endpoints</button>
+              <button type="button" class="axl-chip-toggle" data-kind-toggle="type" aria-pressed="true">Types</button>
+              <button type="button" class="axl-chip-toggle" data-kind-toggle="file" aria-pressed="true">Files</button>
+              <button type="button" class="axl-chip-toggle" data-kind-toggle="table" aria-pressed="true">SQL tables</button>
+            </div>
+
+            <div class="axl-graph-search-wrap">
+              <input type="search" id="graph-search-input" class="axl-input axl-input-compact" placeholder="Spot neuron or lobe…" aria-label="Highlight neuron in connectome">
+              <button type="button" id="graph-pulse-btn" class="axl-btn axl-btn-ghost axl-btn-compact" aria-pressed="true" title="Toggle continuous synaptic impulse animation">Pulse: On</button>
+              <button type="button" id="graph-reset-focus-btn" class="axl-btn axl-btn-compact" hidden>Full brain</button>
+            </div>
+
+            <div class="axl-toolbar-group" role="group" aria-label="Canvas zoom">
+              <button type="button" id="graph-zoom-out-btn" class="axl-btn axl-btn-icon axl-btn-compact" aria-label="Zoom out" title="Zoom out">-</button>
+              <button type="button" id="graph-zoom-fit-btn" class="axl-btn axl-btn-compact" title="Fit connectome to view">Fit</button>
+              <button type="button" id="graph-zoom-in-btn" class="axl-btn axl-btn-icon axl-btn-compact" aria-label="Zoom in" title="Zoom in">+</button>
+            </div>
+          </div>
+
+          <div id="graph-canvas-wrap" class="axl-graph-canvas-wrap">
+            <canvas id="unified-graph-canvas" class="axl-graph-canvas" aria-label="Living neural connectome of Markdown notes, API endpoints, AST functions, and SQL tables"></canvas>
+
+            <div class="axl-graph-legend" aria-label="Connectome neuron legend">
+              <span class="axl-legend-item" data-kind="note">Note</span>
+              <span class="axl-legend-item" data-kind="function">Function</span>
+              <span class="axl-legend-item" data-kind="endpoint">Endpoint</span>
+              <span class="axl-legend-item" data-kind="type">Type</span>
+              <span class="axl-legend-item" data-kind="file">File</span>
+              <span class="axl-legend-item" data-kind="table">SQL table</span>
+              <span id="graph-stats-readout" class="axl-legend-stats">0 neurons / 0 synapses</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Multi-Mode Synaptic Inspector: Neuron | Cortical Blueprint | Drift Radar | Pathfinder -->
+        <aside class="axl-pane-context axl-graph-inspector" aria-label="Synaptic connectome, blueprint, and drift inspector">
+          <div class="axl-inspector-tabs" role="group" aria-label="Connectome sidebar panels">
+            <button type="button" class="axl-mode-btn" data-graph-panel="inspector" aria-pressed="true">Neuron</button>
+            <button type="button" class="axl-mode-btn" data-graph-panel="blueprint" aria-pressed="false">Blueprint</button>
+            <button type="button" class="axl-mode-btn" data-graph-panel="drift" aria-pressed="false">Drift</button>
+            <button type="button" class="axl-mode-btn" data-graph-panel="crawl" aria-pressed="false">Path</button>
+          </div>
+
+          <!-- Panel A: Selected Neuron & Synapses -->
+          <div id="graph-panel-inspector">
+            <section class="axl-ctx-section">
+              <div class="axl-ctx-heading">
+                <h2 id="gn-title" class="axl-gn-title">Select any neuron</h2>
+                <span id="gn-kind-badge" class="axl-count-pill">Connectome</span>
+              </div>
+              <p id="gn-summary" class="axl-gn-summary">Click any soma to fire its synaptic connections, inspect architectural summaries, or isolate its 2-hop blast neighborhood.</p>
+              <p id="gn-path" class="axl-doc-path"></p>
+              <div id="gn-actions" class="axl-gn-actions" hidden>
+                <button type="button" id="gn-primary-btn" class="axl-btn axl-btn-primary axl-btn-compact">Open</button>
+                <button type="button" id="gn-ego-btn" class="axl-btn axl-btn-ghost axl-btn-compact">2-hop synapse focus</button>
+              </div>
+            </section>
+
+            <section class="axl-ctx-section">
+              <div class="axl-ctx-heading">
+                <h3 class="axl-ctx-title">Active synapses</h3>
+                <span id="gn-degree-pill" class="axl-count-pill">0</span>
+              </div>
+              <ul id="gn-neighbors-list" class="axl-ctx-list">
+                <li><p class="axl-empty-hint">Connected notes, callers, API routes, and SQL tables appear here.</p></li>
+              </ul>
+            </section>
+          </div>
+
+          <!-- Panel B: 5-Layer Cortical Blueprint & Synaptic Walkthroughs -->
+          <div id="graph-panel-blueprint" hidden>
+            <section class="axl-ctx-section">
+              <div class="axl-ctx-heading">
+                <h2 class="axl-ctx-title">Synaptic walkthroughs</h2>
+                <span id="bp-tour-count" class="axl-count-pill">0</span>
+              </div>
+              <div class="axl-stepper-row">
+                <button type="button" id="bp-prev-step-btn" class="axl-btn axl-btn-compact">Prev</button>
+                <span id="bp-step-readout" class="axl-doc-path">Select a flow</span>
+                <button type="button" id="bp-next-step-btn" class="axl-btn axl-btn-compact">Next</button>
+              </div>
+              <ul id="bp-tour-list" class="axl-ctx-list">
+                <li><p class="axl-empty-hint">No walkthrough flows indexed in current scope.</p></li>
+              </ul>
+            </section>
+
+            <section class="axl-ctx-section">
+              <div class="axl-ctx-heading">
+                <h2 class="axl-ctx-title">5-layer cortical blueprint</h2>
+                <span id="bp-layer-count" class="axl-count-pill">0</span>
+              </div>
+              <ul id="bp-layer-list" class="axl-ctx-list">
+                <li><p class="axl-empty-hint">No cortical layers indexed in current scope.</p></li>
+              </ul>
+            </section>
+          </div>
+
+          <!-- Panel C: Live Git Diff & Doc-to-Code Drift Radar -->
+          <div id="graph-panel-drift" hidden>
+            <section class="axl-ctx-section">
+              <div class="axl-ctx-heading">
+                <h2 class="axl-ctx-title">Uncommitted Git diff</h2>
+                <span id="drift-git-count" class="axl-count-pill">0</span>
+              </div>
+              <ul id="drift-git-list" class="axl-ctx-list">
+                <li><p class="axl-empty-hint">Working trees clean across indexed repositories.</p></li>
+              </ul>
+            </section>
+
+            <section class="axl-ctx-section">
+              <div class="axl-ctx-heading">
+                <h2 class="axl-ctx-title">Broken doc synapses</h2>
+                <span id="drift-doc-count" class="axl-count-pill">0</span>
+              </div>
+              <ul id="drift-doc-list" class="axl-ctx-list">
+                <li><p class="axl-empty-hint">All cited source files resolve to live code.</p></li>
+              </ul>
+            </section>
+
+            <section class="axl-ctx-section">
+              <div class="axl-ctx-heading">
+                <h2 class="axl-ctx-title">Untested critical paths</h2>
+                <span id="drift-untested-count" class="axl-count-pill">0</span>
+              </div>
+              <ul id="drift-untested-list" class="axl-ctx-list">
+                <li><p class="axl-empty-hint">All endpoint and SQL packages have adjacent tests.</p></li>
+              </ul>
+            </section>
+          </div>
+
+          <!-- Panel D: Synaptic Path-Finder (A to B) -->
+          <div id="graph-panel-crawl" hidden>
+            <section class="axl-ctx-section">
+              <div class="axl-ctx-heading">
+                <h2 class="axl-ctx-title">Synaptic pathfinder (A to B)</h2>
+              </div>
+              <p class="axl-empty-hint">Trace the shortest live bridge from any specification note down to a handler, API route, or SQL table.</p>
+              <form id="graph-path-form" class="axl-mini-form">
+                <label for="path-from-input" class="sr-only">Source neuron</label>
+                <input type="text" id="path-from-input" class="axl-input axl-input-compact" placeholder="From note or symbol…" required>
+                <label for="path-to-input" class="sr-only">Target neuron</label>
+                <input type="text" id="path-to-input" class="axl-input axl-input-compact" placeholder="To symbol or SQL table…" required>
+                <button type="submit" class="axl-btn axl-btn-primary axl-btn-compact">Trace pathway</button>
+              </form>
+              <ul id="graph-path-results" class="axl-ctx-list"></ul>
+            </section>
+          </div>
+        </aside>
+      </div>
+
+      <!-- Stage 4: Agent Harnesses, Standing Directives & MCP Packet Inspector -->
+      <main id="surface-agent" class="axl-stage axl-stage-workbench" hidden aria-label="Universal agent harness control and MCP brain">
+        <div class="axl-view-bar">
+          <div class="axl-view-bar-left">
+            <h1 class="axl-view-title">Agent harnesses &amp; MCP</h1>
+            <span id="harness-summary-meta" class="axl-panel-meta">Detecting local harnesses…</span>
+          </div>
+          <div class="axl-toolbar-group">
+            <button type="button" id="preview-bootstrap-btn" class="axl-btn axl-btn-ghost axl-btn-compact">Preview rules</button>
+            <button type="button" id="sync-harnesses-btn" class="axl-btn axl-btn-primary axl-btn-compact">Sync bootstrap</button>
+          </div>
+        </div>
+
+        <div class="axl-workbench-scroll">
+          <div class="axl-overview-inner">
+            <!-- Pull Layer: 3-Hop Context Packet Simulator -->
+            <section class="axl-panel">
+              <div class="axl-panel-head">
+                <h2 class="axl-panel-title">3-hop context packet inspector</h2>
+                <div class="axl-toolbar-group">
+                  <button type="button" id="copy-mcp-config-btn" class="axl-btn axl-btn-ghost axl-btn-compact">Copy MCP JSON</button>
+                  <button type="button" id="copy-packet-md-btn" class="axl-btn axl-btn-ghost axl-btn-compact">Copy Markdown</button>
+                </div>
+              </div>
+              <form id="agent-packet-form" class="axl-agent-form">
+                <div class="axl-form-grow">
+                  <label for="agent-query-input" class="sr-only">Agent task or symbol query</label>
+                  <input type="search" id="agent-query-input" class="axl-input axl-input-compact" value="authentication security guardrails" placeholder="Task or symbol query…" required>
+                </div>
+                <div>
+                  <label for="agent-budget-select" class="sr-only">Token budget</label>
+                  <select id="agent-budget-select" class="axl-select axl-select-compact">
+                    <option value="800">800 tok</option>
+                    <option value="1500" selected>1,500 tok</option>
+                    <option value="3000">3,000 tok</option>
+                  </select>
+                </div>
+                <button type="submit" class="axl-btn axl-btn-compact">Run query</button>
+              </form>
+
+              <div class="axl-budget-meter-wrap">
+                <div class="axl-budget-labels">
+                  <span id="packet-budget-text" class="axl-panel-title">0 / 1,500 tokens</span>
+                  <span id="packet-savings-text" class="axl-panel-meta">Ready</span>
+                </div>
+                <div id="packet-budget-svg" class="axl-budget-bar"></div>
+              </div>
+            </section>
+
+            <section class="axl-ov-columns">
+              <div class="axl-panel">
+                <div class="axl-panel-head">
+                  <h2 class="axl-panel-title">Injected directives &amp; guardrails</h2>
+                  <span id="pkt-guard-count" class="axl-count-pill">0</span>
+                </div>
+                <ul id="pkt-guard-list" class="axl-hub-list"></ul>
+              </div>
+
+              <div class="axl-panel">
+                <div class="axl-panel-head">
+                  <h2 class="axl-panel-title">Matched notes &amp; AST symbols</h2>
+                  <span id="pkt-items-count" class="axl-count-pill">0</span>
+                </div>
+                <ul id="pkt-items-list" class="axl-hub-list"></ul>
+              </div>
+            </section>
+
+            <!-- Standing User Directives & Connected Harnesses -->
+            <section class="axl-ov-columns" aria-label="Standing user directives and memory">
+              <div class="axl-panel">
+                <div class="axl-panel-head">
+                  <h2 class="axl-panel-title">Standing directives (`axoloom_remember`)</h2>
+                  <span id="directives-count-pill" class="axl-count-pill">0</span>
+                </div>
+                <ul id="directives-list" class="axl-hub-list"></ul>
+              </div>
+
+              <div class="axl-panel">
+                <div class="axl-panel-head">
+                  <h2 class="axl-panel-title">Add standing rule</h2>
+                  <span class="axl-panel-meta">Enforced across harnesses</span>
+                </div>
+                <form id="directive-create-form" class="axl-directive-form">
+                  <div class="axl-directive-row">
+                    <div class="axl-form-grow">
+                      <label for="dir-scope-input" class="axl-field-label">Scope (`global` or project)</label>
+                      <input type="text" id="dir-scope-input" class="axl-input axl-input-compact" value="global" required>
+                    </div>
+                    <div>
+                      <label for="dir-category-select" class="axl-field-label">Category</label>
+                      <select id="dir-category-select" class="axl-select">
+                        <option value="architecture">Architecture</option>
+                        <option value="workflow">Workflow</option>
+                        <option value="security">Security</option>
+                        <option value="taste">UI &amp; prose</option>
+                        <option value="soul">Preference</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label for="dir-title-input" class="axl-field-label">Title</label>
+                    <input type="text" id="dir-title-input" class="axl-input axl-input-compact" placeholder="e.g. Parameterized SQL and 4px grid" required>
+                  </div>
+                  <div>
+                    <label for="dir-body-input" class="axl-field-label">Constraint</label>
+                    <textarea id="dir-body-input" class="axl-input axl-textarea-compact" rows="2" placeholder="Exact instruction…" required></textarea>
+                  </div>
+                  <div class="axl-dialog-actions">
+                    <button type="submit" class="axl-btn axl-btn-compact">Save directive</button>
+                  </div>
+                </form>
+              </div>
+            </section>
+
+            <section class="axl-panel" aria-label="Connected AI harnesses">
+              <div class="axl-panel-head">
+                <h2 class="axl-panel-title">Detected CLI &amp; IDE harnesses</h2>
+                <span class="axl-panel-meta">AGENTS.md / CLAUDE.md / GEMINI.md</span>
+              </div>
+              <div id="harness-cards-grid" class="axl-harness-grid"></div>
+            </section>
+          </div>
+        </div>
+      </main>
+
+      <!-- Stage 5: Bases Database Grid & Status Board (.base) -->
+      <main id="surface-bases" class="axl-stage axl-stage-workbench" hidden aria-label="Vault database tables and status Kanban">
+        <div class="axl-view-bar">
+          <div class="axl-view-bar-left">
+            <h1 class="axl-view-title">Bases</h1>
+            <span id="base-row-count" class="axl-panel-meta">0 items</span>
+          </div>
+          <div class="axl-toolbar-group">
+            <label for="base-search-input" class="sr-only">Filter notes or canvases</label>
+            <input type="search" id="base-search-input" class="axl-input axl-input-compact axl-inline-filter" placeholder="Filter records…">
+            <label for="base-status-select" class="sr-only">Status filter</label>
+            <select id="base-status-select" class="axl-select axl-select-compact">
+              <option value="">All statuses</option>
+              <option value="Planned">Planned</option>
+              <option value="In Progress">In Progress</option>
+              <option value="Active">Active</option>
+              <option value="Completed">Completed</option>
+              <option value="Canvas">Canvas</option>
+            </select>
+            <div class="axl-mode-group" role="group" aria-label="Base layout mode">
+              <button type="button" class="axl-mode-btn" data-base-view="table" aria-pressed="true">Table</button>
+              <button type="button" class="axl-mode-btn" data-base-view="kanban" aria-pressed="false">Board</button>
+            </div>
+            <button type="button" id="save-base-file-btn" class="axl-btn axl-btn-primary axl-btn-compact">Save .base</button>
+          </div>
+        </div>
+
+        <div id="base-table-wrap" class="axl-bases-grid-wrap">
+          <table class="axl-data-table axl-bases-table">
+            <thead>
+              <tr>
+                <th>Document</th>
+                <th>Project</th>
+                <th>Status</th>
+                <th>Guards</th>
+                <th>AST</th>
+                <th>Folder</th>
+              </tr>
+            </thead>
+            <tbody id="base-rows-tbody"></tbody>
+          </table>
+        </div>
+
+        <div id="base-kanban-wrap" class="axl-kanban-grid" hidden></div>
+      </main>
+
+      <!-- Stage 6: Interactive JSON Canvas 1.0 Whiteboard (.canvas) -->
+      <div id="surface-canvas" class="axl-stage axl-stage-graph" hidden>
+        <div class="axl-graph-main">
+          <div class="axl-graph-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="Visual JSON Canvas controls">
+            <div class="axl-toolbar-group">
+              <label for="canvas-board-select" class="sr-only">Active canvas file</label>
+              <select id="canvas-board-select" class="axl-select">
+                <option value="">No .canvas board</option>
+              </select>
+              <button type="button" id="new-canvas-btn" class="axl-btn axl-btn-compact">New canvas</button>
+            </div>
+
+            <div class="axl-toolbar-group" role="group" aria-label="Add canvas cards">
+              <button type="button" id="canvas-add-text-btn" class="axl-btn axl-btn-ghost axl-btn-compact">+ Text</button>
+              <button type="button" id="canvas-add-group-btn" class="axl-btn axl-btn-ghost axl-btn-compact">+ Group</button>
+              <button type="button" id="canvas-add-file-btn" class="axl-btn axl-btn-ghost axl-btn-compact">+ Note</button>
+            </div>
+
+            <div class="axl-toolbar-group" role="group" aria-label="Canvas actions">
+              <span id="canvas-status-readout" class="axl-panel-meta axl-desktop-only">Ready</span>
+              <button type="button" id="canvas-fit-btn" class="axl-btn axl-btn-ghost axl-btn-compact">Fit</button>
+              <button type="button" id="canvas-save-btn" class="axl-btn axl-btn-primary axl-btn-compact">Save .canvas</button>
+            </div>
+          </div>
+
+          <div id="whiteboard-wrap" class="axl-graph-canvas-wrap">
+            <canvas id="whiteboard-canvas" class="axl-graph-canvas" aria-label="Interactive JSON Canvas 1.0 visual architecture whiteboard"></canvas>
+          </div>
+        </div>
+
+        <aside class="axl-pane-context axl-graph-inspector" aria-label="Canvas card and arrow inspector">
+          <section class="axl-ctx-section">
+            <div class="axl-ctx-heading">
+              <h2 id="cv-inspector-title" class="axl-gn-title axl-truncate">Inspector</h2>
+              <span id="cv-node-type-pill" class="axl-count-pill">Board</span>
+            </div>
+            <div id="cv-empty-hint">
+              <p class="axl-empty-hint">Select a card to edit its text, color, or connections.</p>
+            </div>
+            <form id="cv-card-form" class="axl-mini-form" hidden>
+              <div>
+                <label for="cv-text-input" class="axl-field-label">Content or file path</label>
+                <textarea id="cv-text-input" class="axl-input axl-textarea-compact" rows="5"></textarea>
+              </div>
+              <div>
+                <label for="cv-color-select" class="axl-field-label">Accent (JSON Canvas 1-6)</label>
+                <select id="cv-color-select" class="axl-select">
+                  <option value="">Default</option>
+                  <option value="1">1 - Coral</option>
+                  <option value="2">2 - Amber</option>
+                  <option value="3">3 - Gold</option>
+                  <option value="4">4 - Emerald</option>
+                  <option value="5">5 - Cyan</option>
+                  <option value="6">6 - Cobalt</option>
+                </select>
+              </div>
+              <div class="axl-gn-actions">
+                <button type="button" id="cv-open-note-btn" class="axl-btn axl-btn-compact" hidden>Open note</button>
+                <button type="button" id="cv-delete-card-btn" class="axl-btn axl-btn-danger axl-btn-compact">Delete</button>
+              </div>
+            </form>
+          </section>
+
+          <section id="cv-connect-section" class="axl-ctx-section" hidden>
+            <div class="axl-ctx-heading">
+              <h3 class="axl-ctx-title">Connections</h3>
+            </div>
+            <form id="cv-edge-form" class="axl-mini-form">
+              <label for="cv-target-select" class="sr-only">Target card</label>
+              <select id="cv-target-select" class="axl-select"></select>
+              <label for="cv-edge-label" class="sr-only">Arrow label</label>
+              <input type="text" id="cv-edge-label" class="axl-input axl-input-compact" placeholder="Label (optional)…">
+              <button type="submit" class="axl-btn axl-btn-compact">Connect</button>
+            </form>
+            <ul id="cv-edges-list" class="axl-ctx-list"></ul>
+          </section>
+        </aside>
+      </div>
+
+      <!-- Stage 7: Git Source Control & Diff Impact Split-Pane -->
+      <main id="surface-git" class="axl-stage axl-stage-workbench" hidden aria-label="Git source control and unified diff viewer">
+        <div class="axl-view-bar">
+          <div class="axl-view-bar-left">
+            <h1 class="axl-view-title">Source control</h1>
+            <span id="git-vault-branch" class="axl-count-pill">main</span>
+            <span id="git-dirty-total" class="axl-panel-meta">0 changed files</span>
+          </div>
+          <div class="axl-toolbar-group">
+            <button type="button" id="git-refresh-btn" class="axl-btn axl-btn-ghost axl-btn-compact">Refresh</button>
+            <button type="button" id="git-pull-vault-btn" class="axl-btn axl-btn-primary axl-btn-compact">Pull vault (ff-only)</button>
+          </div>
+        </div>
+
+        <div class="axl-git-split">
+          <aside class="axl-git-sidebar" aria-label="Modified files across repositories">
+            <form id="git-commit-form" class="axl-git-commit-bar">
+              <label for="git-commit-msg" class="sr-only">Commit message for vault docs</label>
+              <input type="text" id="git-commit-msg" class="axl-input axl-input-compact" placeholder="Commit message (.md, .canvas, .base)…" required>
+              <button type="submit" id="git-commit-btn" class="axl-btn axl-btn-compact">Commit vault docs</button>
+            </form>
+            <ul id="git-repos-list" class="axl-git-tree"></ul>
+          </aside>
+
+          <section class="axl-git-main" aria-label="File diff and blast radius">
+            <div class="axl-git-file-head">
+              <strong id="git-diff-title" class="axl-doc-path">Select a changed file</strong>
+              <span id="git-diff-repo" class="axl-panel-meta">Working tree</span>
+            </div>
+            <div id="git-impact-bar" class="axl-git-impact" hidden></div>
+            <div id="git-diff-box" class="axl-diff-viewer">
+              <p class="axl-empty-hint">Select a modified file on the left to inspect its unified diff and downstream AST blast radius.</p>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <!-- Mobile Termux Thumb Dock (320px+) -->
+    <nav class="axl-mobile-dock" aria-label="Mobile workspace navigation">
+      <button type="button" class="axl-dock-btn" data-mobile-nav="overview" aria-current="true">Overview</button>
+      <button type="button" class="axl-dock-btn" data-mobile-nav="tree" aria-current="false">Vault</button>
+      <button type="button" class="axl-dock-btn" data-mobile-nav="vault" aria-current="false">Reader</button>
+      <button type="button" class="axl-dock-btn" data-mobile-nav="graph" aria-current="false">Graph</button>
+      <button type="button" class="axl-dock-btn" data-mobile-nav="agent" aria-current="false">Agent</button>
+    </nav>
+  </div>
+
+  <!-- Search Command Palette Modal -->
+  <dialog id="search-dialog" closedby="any" aria-labelledby="search-dialog-title">
+    <div class="axl-dialog-head">
+      <h1 id="search-dialog-title" class="axl-dialog-title">Search vault &amp; codebase AST</h1>
+      <form method="dialog">
+        <button type="submit" class="axl-btn axl-btn-compact">Close</button>
+      </form>
+    </div>
+    <div class="axl-dialog-body">
+      <input type="search" id="global-search-input" class="axl-input" placeholder="Type a note title, architecture topic, function, or SQL table…" autofocus aria-label="Search query">
+      <ul id="global-search-results" class="axl-search-results"></ul>
+    </div>
+  </dialog>
+
+  <!-- Create New Note Modal (with Smart AI-Ready Template Selector) -->
+  <dialog id="new-note-dialog" closedby="any" aria-labelledby="new-note-title">
+    <div class="axl-dialog-head">
+      <h1 id="new-note-title" class="axl-dialog-title">Create new Markdown note</h1>
+      <form method="dialog">
+        <button type="submit" class="axl-btn axl-btn-compact">Cancel</button>
+      </form>
+    </div>
+    <form id="new-note-form" class="axl-dialog-body">
+      <div>
+        <label for="new-note-path-input" class="axl-field-label">Relative path inside vault (for example <code>architecture/Auth Flow.md</code>)</label>
+        <input type="text" id="new-note-path-input" class="axl-input" required placeholder="folder/Note Title.md" autofocus>
+      </div>
+      <div class="axl-directive-row">
+        <div class="axl-form-grow">
+          <label for="new-note-template-select" class="axl-field-label">Starter template</label>
+          <select id="new-note-template-select" class="axl-select">
+            <option value="">Clean frontmatter header</option>
+          </select>
+        </div>
+        <div class="axl-form-grow">
+          <label for="new-note-project-input" class="axl-field-label">Project scope</label>
+          <input type="text" id="new-note-project-input" class="axl-input" placeholder="e.g. billing-service">
+        </div>
+      </div>
+      <div class="axl-dialog-actions">
+        <button type="submit" class="axl-btn axl-btn-primary">Create note</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Insert Template into Editor Modal -->
+  <dialog id="template-dialog" closedby="any" aria-labelledby="template-dialog-title">
+    <div class="axl-dialog-head">
+      <h1 id="template-dialog-title" class="axl-dialog-title">Insert structured template</h1>
+      <form method="dialog">
+        <button type="submit" class="axl-btn axl-btn-compact">Cancel</button>
+      </form>
+    </div>
+    <form id="template-insert-form" class="axl-dialog-body">
+      <div>
+        <label for="insert-template-select" class="axl-field-label">Choose template</label>
+        <select id="insert-template-select" class="axl-select"></select>
+      </div>
+      <p id="insert-template-desc" class="axl-blast-summary"></p>
+      <div class="axl-dialog-actions">
+        <button type="submit" class="axl-btn axl-btn-primary">Insert into editor</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Create New Canvas Modal -->
+  <dialog id="new-canvas-dialog" closedby="any" aria-labelledby="new-canvas-title">
+    <div class="axl-dialog-head">
+      <h1 id="new-canvas-title" class="axl-dialog-title">Create new JSON Canvas (.canvas)</h1>
+      <form method="dialog">
+        <button type="submit" class="axl-btn axl-btn-compact">Cancel</button>
+      </form>
+    </div>
+    <form id="new-canvas-form" class="axl-dialog-body">
+      <div>
+        <label for="new-canvas-path-input" class="axl-field-label">Relative canvas path (for example <code>Canvases/Checkout Flow.canvas</code>)</label>
+        <input type="text" id="new-canvas-path-input" class="axl-input" required placeholder="Canvases/Architecture Board.canvas" autofocus>
+      </div>
+      <div class="axl-dialog-actions">
+        <button type="submit" class="axl-btn axl-btn-primary">Create canvas</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Web Clipper Modal -->
+  <dialog id="clip-dialog" closedby="any" aria-labelledby="clip-dialog-title">
+    <div class="axl-dialog-head">
+      <h1 id="clip-dialog-title" class="axl-dialog-title">Clip web article or documentation</h1>
+      <form method="dialog">
+        <button type="submit" class="axl-btn axl-btn-compact">Cancel</button>
+      </form>
+    </div>
+    <form id="clip-form" class="axl-dialog-body">
+      <div>
+        <label for="clip-url-input" class="axl-field-label">Article or documentation URL</label>
+        <input type="url" id="clip-url-input" class="axl-input" required placeholder="https://example.com/engineering/guide" autofocus>
+      </div>
+      <div class="axl-directive-row">
+        <div class="axl-form-grow">
+          <label for="clip-folder-input" class="axl-field-label">Vault folder</label>
+          <input type="text" id="clip-folder-input" class="axl-input" value="Inbox" required>
+        </div>
+        <div class="axl-form-grow">
+          <label for="clip-project-input" class="axl-field-label">Project scope (optional)</label>
+          <input type="text" id="clip-project-input" class="axl-input" placeholder="e.g. billing-service">
+        </div>
+      </div>
+      <p class="axl-blast-summary">For logged-in tabs or text highlights, load unpacked Chrome extension from <code>extensions/chrome-clipper</code>.</p>
+      <div class="axl-dialog-actions">
+        <button type="submit" id="clip-submit-btn" class="axl-btn axl-btn-primary">Clip &amp; index into brain</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Move / Rename Note Modal -->
+  <dialog id="move-note-dialog" closedby="any" aria-labelledby="move-note-title">
+    <div class="axl-dialog-head">
+      <h1 id="move-note-title" class="axl-dialog-title">Move or rename note</h1>
+      <form method="dialog">
+        <button type="submit" class="axl-btn axl-btn-compact">Cancel</button>
+      </form>
+    </div>
+    <form id="move-note-form" class="axl-dialog-body">
+      <label for="move-note-path-input" class="axl-field-label">New relative path inside vault</label>
+      <input type="text" id="move-note-path-input" class="axl-input" required autofocus>
+      <div class="axl-dialog-actions">
+        <button type="submit" class="axl-btn axl-btn-primary">Move note</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Safe Soft-Trash Delete Confirmation Modal -->
+  <dialog id="delete-note-dialog" closedby="any" aria-labelledby="delete-note-title">
+    <div class="axl-dialog-head">
+      <h1 id="delete-note-title" class="axl-dialog-title">Move note to Axoloom trash?</h1>
+      <form method="dialog">
+        <button type="submit" class="axl-btn axl-btn-compact">Cancel</button>
+      </form>
+    </div>
+    <div class="axl-dialog-body">
+      <p id="delete-note-desc" class="axl-blast-summary">This note will be moved safely to <code>.axoloom/trash/</code> and removed from the active search and connectome index.</p>
+      <div class="axl-dialog-actions">
+        <button type="button" id="confirm-delete-note-btn" class="axl-btn axl-btn-danger">Move to trash</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Code & Blast Radius Inspector Modal -->
+  <dialog id="code-dialog" closedby="any" aria-labelledby="code-dialog-title">
+    <div class="axl-dialog-head">
+      <h1 id="code-dialog-title" class="axl-dialog-title">Source &amp; blast radius</h1>
+      <div class="axl-toolbar-group">
+        <button type="button" id="code-dialog-graph-btn" class="axl-btn axl-btn-compact">2-hop blast graph</button>
+        <form method="dialog">
+          <button type="submit" class="axl-btn axl-btn-compact">Close</button>
+        </form>
+      </div>
+    </div>
+    <div class="axl-dialog-body">
+      <div id="code-dialog-meta" class="axl-doc-path"></div>
+      <div id="code-dialog-blast" class="axl-blast-box"></div>
+      <pre class="axl-code-preview"><code id="code-dialog-snippet"></code></pre>
+    </div>
+  </dialog>
+
+  <!-- Compiled Harness Bootstrap Preview Modal -->
+  <dialog id="bootstrap-dialog" closedby="any" aria-labelledby="bootstrap-dialog-title">
+    <div class="axl-dialog-head">
+      <h1 id="bootstrap-dialog-title" class="axl-dialog-title">Compiled sovereign bootstrap block</h1>
+      <div class="axl-toolbar-group">
+        <button type="button" id="copy-bootstrap-block-btn" class="axl-btn axl-btn-primary axl-btn-compact">Copy Markdown</button>
+        <form method="dialog">
+          <button type="submit" class="axl-btn axl-btn-compact">Close</button>
+        </form>
+      </div>
+    </div>
+    <div class="axl-dialog-body">
+      <p class="axl-blast-summary">Fenced non-destructive block synchronized into AGENTS.md, CLAUDE.md, and GEMINI.md.</p>
+      <pre class="axl-code-preview"><code id="bootstrap-dialog-code"></code></pre>
+    </div>
+  </dialog>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

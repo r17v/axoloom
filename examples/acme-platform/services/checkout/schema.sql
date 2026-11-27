@@ -1,0 +1,7 @@
+CREATE TABLE IF NOT EXISTS payment_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL,
+    amount_cents BIGINT NOT NULL,
+    kind TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);

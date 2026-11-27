@@ -1,0 +1,984 @@
+package mcp
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/r17v/axoloom/internal/gitops"
+	"github.com/r17v/axoloom/internal/guard"
+	"github.com/r17v/axoloom/internal/handoff"
+	"github.com/r17v/axoloom/internal/indexer"
+	"github.com/r17v/axoloom/internal/pdfextract"
+	"github.com/r17v/axoloom/internal/store"
+)
+
+type Server struct {
+	Store         *store.Store
+	WorkDir       string
+	Vault         string
+	Repos         []string
+	TokenBudget   int
+	mu            sync.Mutex
+	lastIndexedAt time.Time
+}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type toolCallParams struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments"`
+}
+
+func (s *Server) ServeStdio(in io.Reader, out io.Writer) error {
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	enc := json.NewEncoder(out)
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		var req rpcRequest
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			continue
+		}
+		if len(req.ID) == 0 || string(req.ID) == "null" {
+			continue
+		}
+		resp := s.handleRequest(req)
+		if err := enc.Encode(resp); err != nil {
+			return err
+		}
+	}
+	return scanner.Err()
+}
+
+func (s *Server) handleRequest(req rpcRequest) rpcResponse {
+	switch req.Method {
+	case "initialize":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"protocolVersion": "2024-11-05",
+				"capabilities": map[string]any{
+					"tools":     map[string]any{},
+					"resources": map[string]any{},
+					"prompts":   map[string]any{},
+				},
+				"serverInfo": map[string]any{
+					"name":    "axoloom",
+					"version": "0.5.0",
+				},
+			},
+		}
+
+	case "ping":
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+
+	case "resources/list":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"resources": resourceDefinitions()},
+		}
+
+	case "resources/read":
+		var rp struct {
+			URI string `json:"uri"`
+		}
+		if err := json.Unmarshal(req.Params, &rp); err != nil || strings.TrimSpace(rp.URI) == "" {
+			return rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "uri is required"},
+			}
+		}
+		text, mime, err := s.readResource(strings.TrimSpace(rp.URI))
+		if err != nil {
+			return rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: err.Error()},
+			}
+		}
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"contents": []map[string]any{
+					{"uri": rp.URI, "mimeType": mime, "text": text},
+				},
+			},
+		}
+
+	case "prompts/list":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result:  map[string]any{"prompts": promptDefinitions()},
+		}
+
+	case "prompts/get":
+		var pp struct {
+			Name      string            `json:"name"`
+			Arguments map[string]string `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &pp); err != nil || strings.TrimSpace(pp.Name) == "" {
+			return rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "prompt name is required"},
+			}
+		}
+		desc, msgText, err := s.renderPrompt(strings.TrimSpace(pp.Name), pp.Arguments)
+		if err != nil {
+			return rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: err.Error()},
+			}
+		}
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"description": desc,
+				"messages": []map[string]any{
+					{
+						"role": "user",
+						"content": map[string]any{
+							"type": "text",
+							"text": msgText,
+						},
+					},
+				},
+			},
+		}
+
+	case "tools/list":
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"tools": toolDefinitions(),
+			},
+		}
+
+	case "tools/call":
+		var p toolCallParams
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return rpcResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Error:   &rpcError{Code: -32602, Message: "invalid tool arguments"},
+			}
+		}
+		text, isErr := s.executeTool(p.Name, p.Arguments)
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"content": []map[string]any{
+					{"type": "text", "text": text},
+				},
+				"isError": isErr,
+			},
+		}
+
+	default:
+		return rpcResponse{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Error:   &rpcError{Code: -32601, Message: "method not found: " + req.Method},
+		}
+	}
+}
+
+func (s *Server) vaultRoot() string {
+	if strings.TrimSpace(s.Vault) != "" {
+		return s.Vault
+	}
+	return s.WorkDir
+}
+
+func (s *Server) repoRoots() []string {
+	if len(s.Repos) > 0 {
+		return s.Repos
+	}
+	if strings.TrimSpace(s.WorkDir) != "" {
+		return []string{s.WorkDir}
+	}
+	return nil
+}
+
+// ensureFreshIndex performs a bounded incremental SHA-256 sync when at least minAge has elapsed
+// so long-lived stdio MCP sessions always reflect newly edited source files and notes.
+func (s *Server) ensureFreshIndex(minAge time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.lastIndexedAt.IsZero() && time.Since(s.lastIndexedAt) < minAge {
+		return
+	}
+	_, _ = s.Store.PruneMissingFiles()
+	changed := 0
+	if v := s.vaultRoot(); v != "" {
+		n, _ := indexer.IndexVault(s.Store, v)
+		changed += n
+	}
+	for _, r := range s.repoRoots() {
+		n, _ := indexer.IndexCodeRepo(s.Store, r)
+		changed += n
+	}
+	if changed > 0 || s.lastIndexedAt.IsZero() {
+		_ = s.Store.ResolveEdges()
+		indexer.SynthesizeAllBlueprints(s.Store, s.repoRoots())
+	}
+	s.lastIndexedAt = time.Now()
+}
+
+func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
+	strArg := func(k string) string {
+		if v, ok := args[k]; ok && v != nil {
+			return fmt.Sprint(v)
+		}
+		return ""
+	}
+	intArg := func(k string, def int) int {
+		if v, ok := args[k]; ok {
+			switch n := v.(type) {
+			case float64:
+				return int(n)
+			case int:
+				return n
+			}
+		}
+		return def
+	}
+
+	switch name {
+	case "axoloom_session_boot":
+		s.ensureFreshIndex(3 * time.Second)
+		proj := strArg("project")
+		query := strArg("query")
+		dirs, _ := s.Store.ListDirectives(proj)
+		guards, _ := s.Store.ListGuardrails(proj, 10)
+		handoffs := handoff.ReadLatestCheckpoints(s.WorkDir, s.vaultRoot())
+		for i := range handoffs {
+			if len(handoffs[i].Latest) > 240 {
+				handoffs[i].Latest = handoffs[i].Latest[:240] + "..."
+			}
+		}
+		drift, _ := s.Store.ComputeDriftReport(s.repoRoots(), proj)
+		board := s.Store.ProjectStatusDigest(proj)
+
+		allGit := gitops.InspectAll(s.vaultRoot(), s.repoRoots())
+		filteredGit := make([]gitops.RepoState, 0, len(allGit))
+		projLower := strings.ToLower(strings.TrimSpace(proj))
+		for _, gs := range allGit {
+			if projLower == "" || gs.Kind == "vault" || strings.Contains(strings.ToLower(gs.Name), projLower) {
+				filteredGit = append(filteredGit, gs)
+			}
+		}
+
+		payload := map[string]any{
+			"project":       proj,
+			"directives":    dirs,
+			"guardrails":    guards,
+			"project_board": board,
+			"git_repos":     filteredGit,
+			"handoffs":      handoffs,
+			"dirty_files":   drift.DirtyFiles,
+			"broken_docs":   drift.BrokenSynapses,
+		}
+		if projLower == "" {
+			projects, _ := s.Store.ProjectSummaries()
+			payload["project_index"] = projects
+		}
+		if strings.TrimSpace(query) != "" {
+			if pkt, err := s.Store.BuildContextPacket(query, proj, s.TokenBudget); err == nil {
+				payload["context_packet"] = pkt
+			}
+		}
+		out, _ := json.MarshalIndent(payload, "", "  ")
+		return string(out), false
+
+	case "axoloom_remember":
+		title := strArg("title")
+		body := strArg("body")
+		scope := strArg("scope")
+		category := strArg("category")
+		if title == "" || body == "" {
+			return "both title and body are required", true
+		}
+		d, err := s.Store.SaveDirective(scope, category, title, body, "agent-remember")
+		if err != nil {
+			return err.Error(), true
+		}
+		out, _ := json.MarshalIndent(map[string]any{
+			"ok":        true,
+			"directive": d,
+		}, "", "  ")
+		return string(out), false
+
+	case "axoloom_drift_radar":
+		s.ensureFreshIndex(3 * time.Second)
+		proj := strArg("project")
+		rep, err := s.Store.ComputeDriftReport(s.repoRoots(), proj)
+		if err != nil {
+			return err.Error(), true
+		}
+		out, _ := json.MarshalIndent(rep, "", "  ")
+		return string(out), false
+
+	case "axoloom_context":
+		s.ensureFreshIndex(3 * time.Second)
+		query := strArg("query")
+		if query == "" {
+			return "query is required", true
+		}
+		proj := strArg("project")
+		budget := intArg("budget_tokens", s.TokenBudget)
+		pkt, err := s.Store.BuildContextPacket(query, proj, budget)
+		if err != nil {
+			return err.Error(), true
+		}
+		out, _ := json.MarshalIndent(pkt, "", "  ")
+		return string(out), false
+
+	case "axoloom_blast_radius":
+		s.ensureFreshIndex(3 * time.Second)
+		target := strArg("target")
+		if target == "" {
+			return "target is required", true
+		}
+		rep, err := s.Store.BlastRadius(target)
+		if err != nil {
+			return err.Error(), true
+		}
+		out, _ := json.MarshalIndent(rep, "", "  ")
+		return string(out), false
+
+	case "axoloom_handoff_write":
+		dev := strArg("device")
+		summary := strArg("summary")
+		path, err := handoff.WriteCheckpoint(s.WorkDir, dev, summary)
+		if err != nil {
+			return err.Error(), true
+		}
+		return fmt.Sprintf("Checkpoint saved to %s", path), false
+
+	case "axoloom_guard_audit":
+		target := strings.TrimSpace(strArg("path"))
+		if target == "" {
+			target = s.WorkDir
+		} else {
+			allowed := isSafeWithin(s.WorkDir, target) || isSafeWithin(s.vaultRoot(), target)
+			if !allowed {
+				for _, r := range s.repoRoots() {
+					if isSafeWithin(r, target) {
+						allowed = true
+						break
+					}
+				}
+			}
+			if !allowed {
+				return "path must reside within configured workspace, vault, or repositories", true
+			}
+		}
+		rep, err := guard.AuditPath(target, nil)
+		if err != nil {
+			return err.Error(), true
+		}
+		out, _ := json.MarshalIndent(rep, "", "  ")
+		return string(out), false
+
+	case "axoloom_trace_path":
+		from := strArg("from")
+		to := strArg("to")
+		if from == "" || to == "" {
+			return "both from and to parameters are required", true
+		}
+		pr, err := s.Store.FindNeuralPath(s.vaultRoot(), from, to)
+		if err != nil {
+			return err.Error(), true
+		}
+		out, _ := json.MarshalIndent(pr, "", "  ")
+		return string(out), false
+
+	case "axoloom_architecture_map":
+		proj := strArg("project")
+		layers, tours, err := s.Store.ListBlueprint(proj)
+		if err != nil {
+			return err.Error(), true
+		}
+		out, _ := json.MarshalIndent(map[string]any{
+			"project": proj,
+			"layers":  layers,
+			"tours":   tours,
+		}, "", "  ")
+		return string(out), false
+
+	case "axoloom_diff_impact":
+		s.ensureFreshIndex(2 * time.Second)
+		proj := strings.ToLower(strings.TrimSpace(strArg("project")))
+		states := gitops.InspectAll(s.vaultRoot(), s.repoRoots())
+		type fileImpactEntry struct {
+			Repo       string          `json:"repo"`
+			Status     string          `json:"status"`
+			RelPath    string          `json:"rel_path"`
+			Symbols    []string        `json:"symbols,omitempty"`
+			Callers    []store.CodeHit `json:"upstream_callers,omitempty"`
+			Tests      []string        `json:"related_tests,omitempty"`
+			VaultNotes []store.NoteHit `json:"linked_notes,omitempty"`
+		}
+		var impacts []fileImpactEntry
+		for _, st := range states {
+			if proj != "" && st.Kind != "vault" && !strings.Contains(strings.ToLower(st.Name), proj) {
+				continue
+			}
+			for _, ch := range st.Changes {
+				br, _ := s.Store.BlastRadius(ch.RelPath)
+				var syms []string
+				for _, m := range br.MatchedNodes {
+					if m.Kind != "file" && len(syms) < 8 {
+						syms = append(syms, m.Name)
+					}
+				}
+				callers := br.Callers
+				if len(callers) > 8 {
+					callers = callers[:8]
+				}
+				impacts = append(impacts, fileImpactEntry{
+					Repo:       st.Name,
+					Status:     ch.Status,
+					RelPath:    ch.RelPath,
+					Symbols:    syms,
+					Callers:    callers,
+					Tests:      br.RelatedTests,
+					VaultNotes: br.LinkedNotes,
+				})
+				if len(impacts) >= 24 {
+					break
+				}
+			}
+		}
+		out, _ := json.MarshalIndent(map[string]any{
+			"project":       proj,
+			"changed_count": len(impacts),
+			"impacts":       impacts,
+		}, "", "  ")
+		return string(out), false
+
+	case "axoloom_update_spec_status":
+		sel := strings.TrimSpace(strArg("note"))
+		newStatus := strings.TrimSpace(strArg("status"))
+		if sel == "" || newStatus == "" {
+			return "both note and status are required", true
+		}
+		det, err := s.Store.FindNote(s.vaultRoot(), sel)
+		if err != nil {
+			return "note not found: " + sel, true
+		}
+		absVault, _ := filepath.Abs(s.vaultRoot())
+		if !isSafeWithin(absVault, det.Path) || !strings.HasSuffix(strings.ToLower(det.Path), ".md") {
+			return "target must be a Markdown note inside vault", true
+		}
+		raw, err := os.ReadFile(det.Path)
+		if err != nil {
+			return err.Error(), true
+		}
+		updated := store.UpdateMarkdownFrontmatterStatus(string(raw), newStatus)
+		if err := os.WriteFile(det.Path, []byte(updated), 0o644); err != nil {
+			return err.Error(), true
+		}
+		_, _ = indexer.IndexVault(s.Store, s.vaultRoot())
+		_ = s.Store.ResolveEdges()
+		out, _ := json.MarshalIndent(map[string]any{
+			"ok":       true,
+			"rel_path": det.RelPath,
+			"status":   newStatus,
+		}, "", "  ")
+		return string(out), false
+
+	case "axoloom_upsert_note":
+		rel := strings.TrimSpace(strArg("rel_path"))
+		content := strArg("content")
+		if rel == "" || strings.TrimSpace(content) == "" {
+			return "both rel_path and content are required", true
+		}
+		clean := filepath.Clean(strings.TrimPrefix(filepath.FromSlash(rel), string(filepath.Separator)))
+		if clean == "." || strings.HasPrefix(clean, "..") {
+			return "invalid rel_path", true
+		}
+		if !strings.HasSuffix(strings.ToLower(clean), ".md") {
+			clean += ".md"
+		}
+		absVault, err := filepath.Abs(s.vaultRoot())
+		if err != nil {
+			return err.Error(), true
+		}
+		full := filepath.Join(absVault, clean)
+		if !isSafeWithin(absVault, full) {
+			return "path escapes vault root", true
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err.Error(), true
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			return err.Error(), true
+		}
+		_, _ = indexer.IndexVault(s.Store, s.vaultRoot())
+		_ = s.Store.ResolveEdges()
+		out, _ := json.MarshalIndent(map[string]any{
+			"ok":       true,
+			"rel_path": filepath.ToSlash(clean),
+		}, "", "  ")
+		return string(out), false
+
+	case "axoloom_read_note":
+		s.ensureFreshIndex(3 * time.Second)
+		sel := strings.TrimSpace(strArg("note"))
+		if sel == "" {
+			return "note title, ID, or relative path is required", true
+		}
+		det, err := s.Store.FindNote(s.vaultRoot(), sel)
+		if err != nil {
+			return "note not found: " + sel, true
+		}
+		absVault, _ := filepath.Abs(s.vaultRoot())
+		if !isSafeWithin(absVault, det.Path) {
+			return "note path escapes configured vault", true
+		}
+		raw, err := os.ReadFile(det.Path)
+		if err != nil {
+			return err.Error(), true
+		}
+		if strings.HasSuffix(strings.ToLower(det.Path), ".pdf") {
+			det.Content = pdfextract.ExtractMarkdown(raw, det.Name)
+		} else {
+			det.Content = string(raw)
+		}
+		maxChars := intArg("max_chars", 16000)
+		if maxChars > 0 && len(det.Content) > maxChars {
+			det.Content = det.Content[:maxChars] + "\n... [truncated; pass higher max_chars to read remainder]"
+		}
+		out, _ := json.MarshalIndent(det, "", "  ")
+		return string(out), false
+
+	case "axoloom_read_symbol":
+		s.ensureFreshIndex(2 * time.Second)
+		sym := strings.TrimSpace(strArg("symbol"))
+		if sym == "" {
+			return "symbol name or file:line target is required", true
+		}
+		proj := strings.ToLower(strings.TrimSpace(strArg("project")))
+		ctxLines := intArg("context_lines", 4)
+		if ctxLines < 0 {
+			ctxLines = 0
+		}
+		if ctxLines > 40 {
+			ctxLines = 40
+		}
+		br, err := s.Store.BlastRadius(sym)
+		if err != nil || len(br.MatchedNodes) == 0 {
+			return fmt.Sprintf("symbol %q not found in AST index", sym), true
+		}
+		chosen := br.MatchedNodes[0]
+		for _, cand := range br.MatchedNodes {
+			if cand.Kind != "file" && (proj == "" || strings.Contains(strings.ToLower(cand.Project), proj)) {
+				chosen = cand
+				break
+			}
+		}
+		allowed := false
+		for _, r := range s.repoRoots() {
+			if isSafeWithin(r, chosen.Path) {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return "symbol source file resides outside configured code repositories", true
+		}
+		raw, err := os.ReadFile(chosen.Path)
+		if err != nil {
+			return err.Error(), true
+		}
+		allLines := strings.Split(string(raw), "\n")
+		start := chosen.LineStart - ctxLines
+		if start < 1 {
+			start = 1
+		}
+		end := chosen.LineEnd + ctxLines
+		if chosen.LineEnd <= 0 {
+			end = min(len(allLines), start+60)
+		}
+		if end > len(allLines) {
+			end = len(allLines)
+		}
+		if end-start > 160 {
+			end = start + 160
+		}
+		var snippet strings.Builder
+		for ln := start; ln <= end; ln++ {
+			snippet.WriteString(fmt.Sprintf("%4d | %s\n", ln, allLines[ln-1]))
+		}
+		callers := br.Callers
+		if len(callers) > 10 {
+			callers = callers[:10]
+		}
+		out, _ := json.MarshalIndent(map[string]any{
+			"symbol":        chosen.Name,
+			"kind":          chosen.Kind,
+			"project":       chosen.Project,
+			"path":          chosen.Path,
+			"line_start":    start,
+			"line_end":      end,
+			"complexity":    chosen.Complexity,
+			"layer":         chosen.Layer,
+			"code":          snippet.String(),
+			"callers":       callers,
+			"related_tests": br.RelatedTests,
+			"linked_notes":  br.LinkedNotes,
+		}, "", "  ")
+		return string(out), false
+
+	default:
+		return "unknown tool: " + name, true
+	}
+}
+
+func toolDefinitions() []map[string]any {
+	return []map[string]any{
+		{
+			"name":        "axoloom_session_boot",
+			"description": "Boot a sovereign session: load standing user directives, project guardrails, latest cross-device handoffs, uncommitted Git diff warnings, and broken doc-to-code drift.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project": map[string]any{"type": "string", "description": "Optional project scope to lock onto."},
+					"query":   map[string]any{"type": "string", "description": "Optional initial task query to pre-crawl 3-hop context."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_remember",
+			"description": "Persist a user preference, architectural rule, taste standard, or correction into Axoloom so all AI models and harnesses (Antigravity, Claude, Codex, OpenCode, Hermes) enforce it immediately.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"title", "body"},
+				"properties": map[string]any{
+					"title":    map[string]any{"type": "string", "description": "Short imperative rule title."},
+					"body":     map[string]any{"type": "string", "description": "Exact directive or constraint to enforce."},
+					"scope":    map[string]any{"type": "string", "description": "'global' (default) or a specific project name."},
+					"category": map[string]any{"type": "string", "description": "Category: soul, architecture, workflow, security, or taste."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_drift_radar",
+			"description": "Inspect live uncommitted Git changes, broken Markdown-to-code references (doc drift), and untested critical endpoints or SQL handlers.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project": map[string]any{"type": "string", "description": "Optional project filter."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_context",
+			"description": "Fetch a token-budgeted 3-hop context packet weaving directives, guardrails, Markdown notes, API endpoints, AST functions, and SQL tables.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"query"},
+				"properties": map[string]any{
+					"query":         map[string]any{"type": "string", "description": "Search query (feature, symbol, bug, or topic)."},
+					"project":       map[string]any{"type": "string", "description": "Optional project filter."},
+					"budget_tokens": map[string]any{"type": "integer", "description": "Max estimated token budget (default 1500)."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_blast_radius",
+			"description": "Trace callers, importers, related unit tests, and linked Markdown notes for a symbol or file before editing.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"target"},
+				"properties": map[string]any{
+					"target": map[string]any{"type": "string", "description": "Function name, type name, SQL table, or file path."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_handoff_write",
+			"description": "Write a conflict-free session checkpoint to a dedicated per-device handoff channel.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"device", "summary"},
+				"properties": map[string]any{
+					"device":  map[string]any{"type": "string", "description": "Device channel identifier (e.g., mac, mobile-termux, vps)."},
+					"summary": map[string]any{"type": "string", "description": "Concise bullet summary of completed work and next steps."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_guard_audit",
+			"description": "Scan a directory or file for leaked secrets, hardcoded user paths, missing focus states, and AI slop phrases.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path": map[string]any{"type": "string", "description": "Target directory or file path (defaults to workspace root)."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_trace_path",
+			"description": "Find the shortest synaptic chain connecting two notes, functions, endpoints, or SQL tables.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"from", "to"},
+				"properties": map[string]any{
+					"from": map[string]any{"type": "string", "description": "Source note title, symbol name, or endpoint."},
+					"to":   map[string]any{"type": "string", "description": "Target note title, symbol name, or SQL table."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_architecture_map",
+			"description": "Retrieve the 5-layer cortical architecture blueprint and step-by-step execution walkthroughs for a project.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project": map[string]any{"type": "string", "description": "Optional project filter."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_diff_impact",
+			"description": "Compute pre-commit blast radius (modified AST symbols, upstream callers, related tests, and linked vault specs) across all uncommitted Git files.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"project": map[string]any{"type": "string", "description": "Optional project filter."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_update_spec_status",
+			"description": "Update the status frontmatter of a vault specification note (Planned, In Progress, Active, Completed) so Bases and session_boot stay current.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"note", "status"},
+				"properties": map[string]any{
+					"note":   map[string]any{"type": "string", "description": "Note title or relative path inside vault."},
+					"status": map[string]any{"type": "string", "description": "New status value (e.g. Planned, In Progress, Active, Completed)."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_upsert_note",
+			"description": "Create or update a Markdown note inside the vault and immediately weave its WikiLinks, guardrails, and AST symbol references into the connectome.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"rel_path", "content"},
+				"properties": map[string]any{
+					"rel_path": map[string]any{"type": "string", "description": "Relative Markdown path inside the vault (e.g. architecture/Auth Flow.md)."},
+					"content":  map[string]any{"type": "string", "description": "Full Markdown content."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_read_note",
+			"description": "Read the full Markdown (or extracted PDF text) of a vault note along with its guardrails, backlinks, outlinks, and woven AST code symbols.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"note"},
+				"properties": map[string]any{
+					"note":      map[string]any{"type": "string", "description": "Note title, ID, or relative path inside vault."},
+					"max_chars": map[string]any{"type": "integer", "description": "Maximum characters to return (default 16000)."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_read_symbol",
+			"description": "Read the exact line-numbered source code of a single AST function, method, route handler, or type without loading the entire file into context, including its callers and tests.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"symbol"},
+				"properties": map[string]any{
+					"symbol":        map[string]any{"type": "string", "description": "Exact symbol name (function, method, class, endpoint, or type)."},
+					"project":       map[string]any{"type": "string", "description": "Optional project filter when multiple repos define the same symbol."},
+					"context_lines": map[string]any{"type": "integer", "description": "Extra surrounding lines above and below the symbol (default 4, max 40)."},
+				},
+			},
+		},
+	}
+}
+
+func resourceDefinitions() []map[string]any {
+	return []map[string]any{
+		{
+			"uri":         "axoloom://boot",
+			"name":        "Axoloom Session Boot Snapshot",
+			"description": "Standing user directives, project guardrails, active Kanban specs, and Git/doc drift.",
+			"mimeType":    "application/json",
+		},
+		{
+			"uri":         "axoloom://guardrails",
+			"name":        "Permanent Project Guardrails",
+			"description": "All extracted [!important] and [!warning] guardrail callouts across the knowledge vault.",
+			"mimeType":    "application/json",
+		},
+		{
+			"uri":         "axoloom://drift",
+			"name":        "Live Git & Documentation Drift Radar",
+			"description": "Uncommitted Git changes, broken doc-to-code references, and untested critical handlers.",
+			"mimeType":    "application/json",
+		},
+		{
+			"uri":         "axoloom://projects",
+			"name":        "Indexed Project Scopes",
+			"description": "Summary of all indexed projects, note counts, AST symbol counts, and guardrail counts.",
+			"mimeType":    "application/json",
+		},
+	}
+}
+
+func (s *Server) readResource(uri string) (string, string, error) {
+	switch uri {
+	case "axoloom://boot":
+		txt, _ := s.executeTool("axoloom_session_boot", map[string]any{})
+		return txt, "application/json", nil
+	case "axoloom://guardrails":
+		s.ensureFreshIndex(3 * time.Second)
+		guards, err := s.Store.ListGuardrails("", 50)
+		if err != nil {
+			return "", "", err
+		}
+		out, _ := json.MarshalIndent(map[string]any{"guardrails": guards}, "", "  ")
+		return string(out), "application/json", nil
+	case "axoloom://drift":
+		txt, _ := s.executeTool("axoloom_drift_radar", map[string]any{})
+		return txt, "application/json", nil
+	case "axoloom://projects":
+		s.ensureFreshIndex(3 * time.Second)
+		projects, err := s.Store.ProjectSummaries()
+		if err != nil {
+			return "", "", err
+		}
+		out, _ := json.MarshalIndent(map[string]any{"projects": projects}, "", "  ")
+		return string(out), "application/json", nil
+	default:
+		return "", "", fmt.Errorf("unknown resource URI: %s", uri)
+	}
+}
+
+func promptDefinitions() []map[string]any {
+	return []map[string]any{
+		{
+			"name":        "axoloom-boot",
+			"description": "Lock onto a project scope and load standing directives, guardrails, and 3-hop context before coding.",
+			"arguments": []map[string]any{
+				{"name": "project", "description": "Project name to lock onto", "required": false},
+				{"name": "task", "description": "Task or feature description", "required": false},
+			},
+		},
+		{
+			"name":        "axoloom-precommit-review",
+			"description": "Audit uncommitted Git changes with AST blast-radius impact, related unit tests, and linked vault specs.",
+			"arguments": []map[string]any{
+				{"name": "project", "description": "Optional project filter", "required": false},
+			},
+		},
+	}
+}
+
+func (s *Server) renderPrompt(name string, args map[string]string) (string, string, error) {
+	switch name {
+	case "axoloom-boot":
+		proj := args["project"]
+		task := args["task"]
+		bootJSON, _ := s.executeTool("axoloom_session_boot", map[string]any{
+			"project": proj,
+			"query":   task,
+		})
+		return "Axoloom sovereign session boot context",
+			"Use the following verified Axoloom session boot snapshot (standing directives, permanent guardrails, project board, and AST context) to execute the task without blind file reads:\n\n```json\n" + bootJSON + "\n```",
+			nil
+	case "axoloom-precommit-review":
+		proj := args["project"]
+		impactJSON, _ := s.executeTool("axoloom_diff_impact", map[string]any{"project": proj})
+		return "Axoloom pre-commit AST blast-radius review",
+			"Review all uncommitted changes below, verify upstream callers and linked vault specs, and run listed unit tests quietly before committing:\n\n```json\n" + impactJSON + "\n```",
+			nil
+	default:
+		return "", "", fmt.Errorf("unknown prompt: %s", name)
+	}
+}
+
+func isSafeWithin(root, target string) bool {
+	if strings.TrimSpace(root) == "" || strings.TrimSpace(target) == "" {
+		return false
+	}
+	absRoot, err1 := filepath.Abs(root)
+	absTarget, err2 := filepath.Abs(target)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	realRoot, rerr := filepath.EvalSymlinks(absRoot)
+	if rerr != nil {
+		realRoot = absRoot
+	}
+	probe := absTarget
+	var tail []string
+	for {
+		if resolved, perr := filepath.EvalSymlinks(probe); perr == nil {
+			fullResolved := resolved
+			for i := len(tail) - 1; i >= 0; i-- {
+				fullResolved = filepath.Join(fullResolved, tail[i])
+			}
+			relReal, relErr := filepath.Rel(realRoot, fullResolved)
+			if relErr != nil {
+				return false
+			}
+			return relReal != ".." && !strings.HasPrefix(relReal, ".."+string(filepath.Separator))
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		tail = append(tail, filepath.Base(probe))
+		probe = parent
+	}
+	return true
+}

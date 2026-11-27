@@ -1,0 +1,190 @@
+package mcp_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/r17v/axoloom/internal/indexer"
+	"github.com/r17v/axoloom/internal/mcp"
+	"github.com/r17v/axoloom/internal/packs"
+	"github.com/r17v/axoloom/internal/store"
+)
+
+func TestEndToEndWeaveAndMCPServer(t *testing.T) {
+	ws := t.TempDir()
+	vaultDir := filepath.Join(ws, "docs")
+	repoDir := filepath.Join(ws, "billing-service")
+	if err := os.MkdirAll(filepath.Join(vaultDir, "payments"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repoDir, "migrations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Write sample Markdown note with frontmatter, [!important] guardrail, [[WikiLink]], and code symbol span
+	noteMD := `---
+title: Billing Checkout Architecture
+project: billing-service
+tags:
+  - payments
+  - ledger
+---
+
+# Billing Checkout Architecture
+
+Handles idempotent order charges and writes to ledger tables. See [[Refund Policy]].
+
+> [!important] Permanent Billing Guardrails
+> 1. Always store monetary amounts as integer cents (int64), never floats.
+> 2. Lock order rows before capture inside ` + "`CaptureOrderCharge`" + `.
+
+## Core Flow
+The HTTP handler delegates capture logic to ` + "`CaptureOrderCharge`" + ` which persists records into ` + "`ledger_entries`" + `.
+`
+	if err := os.WriteFile(filepath.Join(vaultDir, "payments", "Checkout.md"), []byte(noteMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refundMD := "# Refund Policy\n\nLinks back to [[Billing Checkout Architecture]].\n"
+	if err := os.WriteFile(filepath.Join(vaultDir, "payments", "Refund Policy.md"), []byte(refundMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Write sample Go source, unit test caller, and SQL table migration
+	goSrc := `package billing
+
+// CaptureOrderCharge executes an idempotent integer-cent capture.
+func CaptureOrderCharge(orderID string, cents int64) error {
+	return nil
+}
+
+func HandleCheckoutHTTP(id string) error {
+	return CaptureOrderCharge(id, 4900)
+}
+`
+	goTestSrc := `package billing
+
+import "testing"
+
+func TestCaptureOrderCharge(t *testing.T) {
+	if err := CaptureOrderCharge("ord_1", 1000); err != nil {
+		t.Fatal(err)
+	}
+}
+`
+	sqlSrc := `CREATE TABLE IF NOT EXISTS ledger_entries (
+	id TEXT PRIMARY KEY,
+	amount_cents BIGINT NOT NULL
+);
+`
+	if err := os.WriteFile(filepath.Join(repoDir, "checkout.go"), []byte(goSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "checkout_test.go"), []byte(goTestSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "migrations", "001_ledger.sql"), []byte(sqlSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Initialize packs & index both vault and code repo
+	if _, err := packs.InitWorkspace(ws, vaultDir, []string{repoDir}); err != nil {
+		t.Fatalf("InitWorkspace: %v", err)
+	}
+	st, err := store.Open(filepath.Join(ws, ".axoloom", "index.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	if _, err := indexer.IndexVault(st, vaultDir); err != nil {
+		t.Fatalf("IndexVault: %v", err)
+	}
+	if _, err := indexer.IndexCodeRepo(st, repoDir); err != nil {
+		t.Fatalf("IndexCodeRepo: %v", err)
+	}
+	if err := st.ResolveEdges(); err != nil {
+		t.Fatalf("ResolveEdges: %v", err)
+	}
+
+	// 4. Exercise MCP JSON-RPC stdio server across initialize, tools/list, remember, session_boot, context, blast, and handoff
+	requests := []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"axoloom_context","arguments":{"query":"idempotent refund policy","project":"billing-service","budget_tokens":1200}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"axoloom_blast_radius","arguments":{"target":"CaptureOrderCharge"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"axoloom_handoff_write","arguments":{"device":"mobile-termux","summary":"Verified checkout ledger capture flow."}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"axoloom_remember","arguments":{"title":"Integer Cents Only","body":"Never use float64 for money.","scope":"billing-service","category":"architecture"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"axoloom_session_boot","arguments":{"project":"billing-service"}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"axoloom_read_symbol","arguments":{"symbol":"CaptureOrderCharge"}}}`,
+		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"axoloom_read_note","arguments":{"note":"Billing Checkout Architecture"}}}`,
+		`{"jsonrpc":"2.0","id":10,"method":"resources/list"}`,
+		`{"jsonrpc":"2.0","id":11,"method":"resources/read","params":{"uri":"axoloom://guardrails"}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"prompts/list"}`,
+		`{"jsonrpc":"2.0","id":13,"method":"prompts/get","params":{"name":"axoloom-boot","arguments":{"project":"billing-service","task":"refund capture"}}}`,
+	}
+
+	var outBuf bytes.Buffer
+	srv := &mcp.Server{Store: st, WorkDir: ws, Vault: vaultDir, Repos: []string{repoDir}, TokenBudget: 1200}
+	if err := srv.ServeStdio(strings.NewReader(strings.Join(requests, "\n")+"\n"), &outBuf); err != nil {
+		t.Fatalf("ServeStdio: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(outBuf.String()), "\n")
+	if len(lines) != 13 {
+		t.Fatalf("expected 13 JSON-RPC responses (notification skipped), got %d:\n%s", len(lines), outBuf.String())
+	}
+
+	// Verify context packet (response #3, index 2) contains guardrail, note, AND woven AST symbol CaptureOrderCharge
+	var ctxResp struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &ctxResp); err != nil {
+		t.Fatal(err)
+	}
+	if ctxResp.Result.IsError || len(ctxResp.Result.Content) == 0 {
+		t.Fatalf("unexpected error in axoloom_context: %+v", ctxResp)
+	}
+	ctxText := ctxResp.Result.Content[0].Text
+	for _, want := range []string{"Permanent Billing Guardrails", "Billing Checkout Architecture", "CaptureOrderCharge", "ledger_entries"} {
+		if !strings.Contains(ctxText, want) {
+			t.Errorf("context packet missing expected woven item %q:\n%s", want, ctxText)
+		}
+	}
+
+	// Verify blast radius (response #4, index 3) traces HandleCheckoutHTTP caller, checkout_test.go, and Checkout.md note
+	if err := json.Unmarshal([]byte(lines[3]), &ctxResp); err != nil {
+		t.Fatal(err)
+	}
+	blastText := ctxResp.Result.Content[0].Text
+	for _, want := range []string{"HandleCheckoutHTTP", "checkout_test.go", "Billing Checkout Architecture"} {
+		if !strings.Contains(blastText, want) {
+			t.Errorf("blast radius missing %q:\n%s", want, blastText)
+		}
+	}
+
+	// Verify axoloom_read_symbol (response #8, index 7) returns exact function body & callers
+	if err := json.Unmarshal([]byte(lines[7]), &ctxResp); err != nil {
+		t.Fatal(err)
+	}
+	if ctxResp.Result.IsError || !strings.Contains(ctxResp.Result.Content[0].Text, "func CaptureOrderCharge(orderID string, cents int64)") {
+		t.Fatalf("expected axoloom_read_symbol to return exact function body, got: %s", ctxResp.Result.Content[0].Text)
+	}
+
+	// Verify axoloom_read_note (response #9, index 8) returns full Markdown note
+	if err := json.Unmarshal([]byte(lines[8]), &ctxResp); err != nil {
+		t.Fatal(err)
+	}
+	if ctxResp.Result.IsError || !strings.Contains(ctxResp.Result.Content[0].Text, "Handles idempotent order charges") {
+		t.Fatalf("expected axoloom_read_note to return full Markdown content, got: %s", ctxResp.Result.Content[0].Text)
+	}
+}

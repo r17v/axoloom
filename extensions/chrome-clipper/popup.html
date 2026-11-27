@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Axoloom Web Clipper</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="clip-head">
+    <strong class="clip-brand"><img src="icons/icon-32.png" alt="" width="20" height="20">Axoloom Clipper</strong>
+    <span id="conn-badge" class="clip-pill">Checking…</span>
+  </header>
+
+  <form id="clip-ext-form" class="clip-form">
+    <div>
+      <label for="ext-title">Note title</label>
+      <input type="text" id="ext-title" required>
+    </div>
+
+    <div class="clip-row">
+      <div>
+        <label for="ext-mode">Capture mode</label>
+        <select id="ext-mode">
+          <option value="article">Full article</option>
+          <option value="selection">Selected text</option>
+        </select>
+      </div>
+      <div>
+        <label for="ext-folder">Vault folder</label>
+        <input type="text" id="ext-folder" value="Inbox" required>
+      </div>
+    </div>
+
+    <div>
+      <label for="ext-project">Project scope</label>
+      <select id="ext-project">
+        <option value="">General vault (unlocked)</option>
+      </select>
+    </div>
+
+    <div>
+      <label for="ext-endpoint">Local Axoloom server</label>
+      <input type="url" id="ext-endpoint" value="http://127.0.0.1:7470" required>
+    </div>
+
+    <p id="status-msg" class="clip-status" role="status" aria-live="polite"></p>
+
+    <div class="clip-actions">
+      <a id="open-saved-link" class="clip-link" href="#" target="_blank" rel="noreferrer" hidden>Open in Axoloom</a>
+      <button type="submit" id="save-clip-btn" class="clip-btn">Save to vault</button>
+    </div>
+  </form>
+
+  <script src="popup.js"></script>
+</body>
+</html>

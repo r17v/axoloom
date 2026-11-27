@@ -1,0 +1,250 @@
+/* Hallmark - checked: 2026-11-27 - genre: modern-minimal - shape: app screen
+ * critique: flush workbench chrome, Axoloom royal synaptic violet (#5C45B9) identity, rounded geometric display + humanist sans typography, five surface themes, and light-dark parity
+ * built: Axoloom - v0.5.0 */
+
+@font-face {
+  font-family: "Nunito Sans";
+  src: url("/fonts/NunitoSans.ttf") format("truetype");
+  font-weight: 200 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Outfit";
+  src: url("/fonts/Outfit-500.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Outfit";
+  src: url("/fonts/Outfit-600.ttf") format("truetype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Outfit";
+  src: url("/fonts/Outfit-700.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-400.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-500.ttf") format("truetype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  --axl-font-display: ui-rounded, "Outfit", "Nunito Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --axl-font-sans: "Nunito Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --axl-font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+
+  /* Default Theme: Axoloom (Official Synaptic Violet #5C45B9 + iris architectural slate) */
+  --axl-brand-mark: light-dark(#5c45b9, #a594fd);
+
+  --axl-canvas: light-dark(#f4f3fa, #0d0c14);
+  --axl-canvas-elevated: light-dark(#eceaf6, #12101c);
+  --axl-surface: light-dark(#ffffff, #161422);
+  --axl-surface-subtle: light-dark(#f0eef8, #1e1b2e);
+  --axl-surface-hover: light-dark(#e6e2f4, #27233b);
+  --axl-surface-active: light-dark(#ddd6f6, #2d254c);
+
+  --axl-ink: light-dark(#161324, #eeeaf8);
+  --axl-ink-secondary: light-dark(#48435c, #b3acc9);
+  --axl-ink-muted: light-dark(#635d7a, #928aae);
+  --axl-on-accent: light-dark(#ffffff, #120f20);
+
+  --axl-border: light-dark(#dad6e8, #28243b);
+  --axl-border-strong: light-dark(#beb7d6, #3d3759);
+
+  --axl-accent: light-dark(#5c45b9, #9e8cfc);
+  --axl-accent-hover: light-dark(#4a359e, #b4a6fd);
+  --axl-accent-soft: light-dark(#efebf9, #241d3f);
+
+  --axl-guard-bg: light-dark(#fff7ed, #281c11);
+  --axl-guard-border: light-dark(#c25e09, #f59e0b);
+  --axl-guard-ink: light-dark(#7c2d12, #fde68a);
+
+  --axl-status-ready-bg: light-dark(#ecfdf3, #11281c);
+  --axl-status-ready-ink: light-dark(#166534, #6ee7b7);
+  --axl-status-busy-bg: light-dark(#efebf9, #241d3f);
+  --axl-status-busy-ink: light-dark(#5c45b9, #c4b8fe);
+
+  --axl-code-bg: light-dark(#efedf8, #110f1b);
+  --axl-backdrop: light-dark(rgba(16, 13, 28, 0.46), rgba(0, 0, 0, 0.74));
+
+  --axl-success: light-dark(#15803d, #4ade80);
+  --axl-danger: light-dark(#b91c1c, #f87171);
+
+  /* Unified Neural Connectome & Architecture Chart Semantic Tokens */
+  --axl-node-note: light-dark(#5c45b9, #a594fd);
+  --axl-node-function: light-dark(#d97706, #facc15);
+  --axl-node-endpoint: light-dark(#0284c7, #38bdf8);
+  --axl-node-type: light-dark(#2563eb, #60a5fa);
+  --axl-node-file: light-dark(#524c69, #9c95b8);
+  --axl-node-table: light-dark(#be123c, #fb7185);
+
+  --axl-edge-wikilink: light-dark(rgba(92, 69, 185, 0.36), rgba(165, 148, 253, 0.44));
+  --axl-edge-weave: light-dark(rgba(217, 119, 6, 0.68), rgba(250, 204, 21, 0.78));
+  --axl-edge-call: light-dark(rgba(82, 76, 105, 0.26), rgba(156, 149, 184, 0.24));
+  --axl-edge-dim: light-dark(rgba(99, 93, 122, 0.07), rgba(156, 149, 184, 0.06));
+  --axl-lobe-aura: light-dark(rgba(92, 69, 185, 0.06), rgba(165, 148, 253, 0.08));
+  --axl-soma-halo: light-dark(rgba(217, 119, 6, 0.22), rgba(250, 204, 21, 0.28));
+  --axl-pulse-core: light-dark(#b45309, #fef08a);
+  --axl-graph-grid: light-dark(rgba(22, 19, 36, 0.05), rgba(255, 255, 255, 0.04));
+  --axl-graph-label-bg: light-dark(rgba(255, 255, 255, 0.88), rgba(18, 16, 28, 0.88));
+
+  /* Spatial Hierarchy & Concentric Shape Tokens */
+  --axl-space-1: 4px;
+  --axl-space-2: 8px;
+  --axl-space-3: 12px;
+  --axl-space-4: 16px;
+  --axl-space-5: 24px;
+  --axl-space-6: 32px;
+
+  --axl-radius-xs: 4px;
+  --axl-radius-sm: 6px;
+  --axl-radius-md: 10px;
+  --axl-radius-lg: 14px;
+
+  --axl-shadow-raised: light-dark(0 1px 2px rgba(22, 19, 36, 0.05), 0 1px 3px rgba(0, 0, 0, 0.38));
+  --axl-shadow-overlay: light-dark(0 14px 34px rgba(22, 19, 36, 0.16), 0 18px 42px rgba(0, 0, 0, 0.64));
+
+  --axl-dur-micro: 120ms;
+  --axl-dur-short: 180ms;
+  --axl-ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Curated Theme: Cobalt (engineering slate & signal blue) */
+:root[data-axl-theme="cobalt"] {
+  --axl-canvas: light-dark(#f2f4f8, #0c0f14);
+  --axl-canvas-elevated: light-dark(#e9edf4, #11151d);
+  --axl-surface: light-dark(#ffffff, #151922);
+  --axl-surface-subtle: light-dark(#edf1f7, #1c222e);
+  --axl-surface-hover: light-dark(#e3e9f2, #242b3a);
+  --axl-surface-active: light-dark(#dae6fb, #1b2c4a);
+
+  --axl-ink: light-dark(#13161c, #eceff5);
+  --axl-ink-secondary: light-dark(#434b59, #a7b0c0);
+  --axl-ink-muted: light-dark(#5f697a, #8691a4);
+
+  --axl-border: light-dark(#d6dce6, #262d3b);
+  --axl-border-strong: light-dark(#b7c1d1, #384256);
+
+  --axl-accent: light-dark(#0866ff, #60a5fa);
+  --axl-accent-hover: light-dark(#0551d1, #93c5fd);
+  --axl-accent-soft: light-dark(#e6f0ff, #172744);
+  --axl-on-accent: light-dark(#ffffff, #0b1424);
+  --axl-code-bg: light-dark(#eff2f7, #10141c);
+  --axl-graph-label-bg: light-dark(rgba(255, 255, 255, 0.88), rgba(15, 19, 27, 0.86));
+}
+
+/* Curated Theme: Stone (warm architectural limestone & copper) */
+:root[data-axl-theme="stone"] {
+  --axl-canvas: light-dark(#f4f1ea, #12110f);
+  --axl-canvas-elevated: light-dark(#ebe6dc, #181613);
+  --axl-surface: light-dark(#fcfaf6, #1c1916);
+  --axl-surface-subtle: light-dark(#efeae0, #25211d);
+  --axl-surface-hover: light-dark(#e5dfd2, #2f2a24);
+  --axl-surface-active: light-dark(#f5e6d3, #382919);
+
+  --axl-ink: light-dark(#1d1915, #f2ede4);
+  --axl-ink-secondary: light-dark(#524a40, #b8afa2);
+  --axl-ink-muted: light-dark(#6e6458, #948a7c);
+
+  --axl-border: light-dark(#dcd4c6, #302b24);
+  --axl-border-strong: light-dark(#c2b7a4, #463f35);
+
+  --axl-accent: light-dark(#b45309, #f59e0b);
+  --axl-accent-hover: light-dark(#92400e, #fbbf24);
+  --axl-accent-soft: light-dark(#fef3c7, #332411);
+  --axl-on-accent: light-dark(#ffffff, #18130a);
+  --axl-code-bg: light-dark(#efeae1, #151310);
+  --axl-graph-label-bg: light-dark(rgba(252, 250, 246, 0.9), rgba(24, 22, 19, 0.88));
+}
+
+/* Curated Theme: Matcha (botanical studio paper & forest jade) */
+:root[data-axl-theme="matcha"] {
+  --axl-canvas: light-dark(#eef3ef, #0c130f);
+  --axl-canvas-elevated: light-dark(#e3ebe5, #111a15);
+  --axl-surface: light-dark(#fafdfb, #152019);
+  --axl-surface-subtle: light-dark(#e6efe8, #1d2b22);
+  --axl-surface-hover: light-dark(#dbe7de, #26382d);
+  --axl-surface-active: light-dark(#d1fae5, #183a29);
+
+  --axl-ink: light-dark(#121f17, #e7f3eb);
+  --axl-ink-secondary: light-dark(#3f5446, #a3bba9);
+  --axl-ink-muted: light-dark(#5b7263, #809987);
+
+  --axl-border: light-dark(#cddbd0, #25362c);
+  --axl-border-strong: light-dark(#afc4b4, #374f40);
+
+  --axl-accent: light-dark(#15803d, #34d399);
+  --axl-accent-hover: light-dark(#166534, #6ee7b7);
+  --axl-accent-soft: light-dark(#dcfce7, #133223);
+  --axl-on-accent: light-dark(#ffffff, #091911);
+  --axl-code-bg: light-dark(#e7f0e9, #0f1712);
+  --axl-graph-label-bg: light-dark(rgba(250, 253, 251, 0.9), rgba(17, 26, 21, 0.88));
+}
+
+/* Curated Theme: Butter (warm cream studio & royal cobalt) */
+:root[data-axl-theme="butter"] {
+  --axl-canvas: light-dark(#f7f3e3, #14120d);
+  --axl-canvas-elevated: light-dark(#efe9d3, #1b1811);
+  --axl-surface: light-dark(#fffdf6, #201d14);
+  --axl-surface-subtle: light-dark(#f3edd8, #2a261b);
+  --axl-surface-hover: light-dark(#e9e1c5, #353022);
+  --axl-surface-active: light-dark(#dbeafe, #1d2d49);
+
+  --axl-ink: light-dark(#1d1a11, #f5f0df);
+  --axl-ink-secondary: light-dark(#544d3b, #bdb59e);
+  --axl-ink-muted: light-dark(#706750, #968e77);
+
+  --axl-border: light-dark(#dfd6bc, #342f21);
+  --axl-border-strong: light-dark(#c7bb99, #4a4330);
+
+  --axl-accent: light-dark(#1d4ed8, #60a5fa);
+  --axl-accent-hover: light-dark(#1e40af, #93c5fd);
+  --axl-accent-soft: light-dark(#e0ecff, #192842);
+  --axl-on-accent: light-dark(#ffffff, #0b1424);
+  --axl-code-bg: light-dark(#f2ecd9, #17140e);
+  --axl-graph-label-bg: light-dark(rgba(255, 253, 246, 0.9), rgba(24, 21, 14, 0.88));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --axl-dur-micro: 0ms;
+    --axl-dur-short: 0ms;
+  }
+}
+
+:where(button, input, select, textarea):disabled,
+[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

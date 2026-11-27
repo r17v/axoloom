@@ -1,0 +1,13 @@
+# Axoloom local index & runtime artifacts
+.axoloom/
+/axoloom
+/axoloom-*
+/dist/
+coverage.out
+
+# OS & editor files
+.DS_Store
+*.swp
+.env
+.env.*
+!.env.example
