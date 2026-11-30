@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 104" width="104" height="104" role="img" aria-label="Svelte">
+  <defs>
+    <radialGradient id="g-svelte" cx="50%" cy="28%" r="65%">
+      <stop offset="0%" stop-color="#FF3E00" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FF3E00" stop-opacity="0"/>
+    </radialGradient>
+    
+  </defs>
+  <rect x="2" y="2" width="100" height="100" rx="18" fill="#0E1220" stroke="#242C44" stroke-width="1.5"/>
+  <rect x="2.75" y="2.75" width="98.5" height="98.5" rx="17.25" fill="url(#g-svelte)"/>
+  
+  <rect x="30" y="20" width="44" height="44" rx="11" fill="#FF3E00"/>
+  <path d="M60 32.5c-2.5-3.4-7.4-4.2-11.2-1.8l-7.2 4.5c-3.5 2.2-4.6 6.8-2.4 10.3 1.4 2.2 3.9 3.5 6.5 3.4l8.6-.4c2.8-.1 5.1 2.1 5.1 4.9 0 1.8-.9 3.4-2.5 4.3l-6.6 4c-3.5 2.1-8 1.3-10.4-1.9" fill="none" stroke="#FFFFFF" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(1 -4) scale(0.96)"/>
+
+  <text x="52" y="86" text-anchor="middle" fill="#E6EAF5" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" letter-spacing="0.1">Svelte</text>
+</svg>

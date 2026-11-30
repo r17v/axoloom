@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 104" width="104" height="104" role="img" aria-label="PHP">
+  <defs>
+    <radialGradient id="g-php" cx="50%" cy="28%" r="65%">
+      <stop offset="0%" stop-color="#777BB4" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#777BB4" stop-opacity="0"/>
+    </radialGradient>
+    
+  </defs>
+  <rect x="2" y="2" width="100" height="100" rx="18" fill="#0E1220" stroke="#242C44" stroke-width="1.5"/>
+  <rect x="2.75" y="2.75" width="98.5" height="98.5" rx="17.25" fill="url(#g-php)"/>
+  
+  <ellipse cx="52" cy="42" rx="25" ry="14" fill="#777BB4" stroke="#B7BBE6" stroke-width="1.5"/>
+  <text x="52" y="47" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="16" font-weight="800" font-style="italic" letter-spacing="0.4">php</text>
+
+  <text x="52" y="86" text-anchor="middle" fill="#E6EAF5" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" letter-spacing="0.1">PHP</text>
+</svg>

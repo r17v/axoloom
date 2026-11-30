@@ -8,11 +8,22 @@
 </h3>
 
 <p align="center">
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-5C45B9.svg" alt="Apache 2.0 License"></a>
+  <a href="https://github.com/r17v/axoloom/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/Release-v0.7.0-5C45B9.svg" alt="Release v0.7.0"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-475569.svg" alt="Apache 2.0 License"></a>
   <a href="https://github.com/r17v/axoloom/actions"><img src="https://img.shields.io/badge/Go-1.26%2B_Pure_Zero--CGo-00ADD8.svg" alt="Pure Go Zero CGo"></a>
-  <img src="https://img.shields.io/badge/SQLite-FTS5_WAL-0f172a.svg" alt="SQLite FTS5 WAL">
-  <img src="https://img.shields.io/badge/MCP-14_Tools_%2B_Resources_%2B_Prompts-d97706.svg" alt="MCP Server">
+  <a href="#language-support"><img src="https://img.shields.io/badge/Languages-22_Supported-2563EB.svg" alt="22 Languages Supported"></a>
+  <a href="#model-context-protocol-mcp-reference"><img src="https://img.shields.io/badge/MCP-15_Tools_%2B_Resources_%2B_Prompts-d97706.svg" alt="MCP Server"></a>
   <img src="https://img.shields.io/badge/Desktop_%26_Termux-Zero_Electron-10b981.svg" alt="Zero Electron">
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Claude_Code-supported-6D28D9.svg" alt="Claude Code">
+  <img src="https://img.shields.io/badge/Antigravity-supported-6D28D9.svg" alt="Antigravity">
+  <img src="https://img.shields.io/badge/Codex_CLI-supported-6D28D9.svg" alt="Codex CLI">
+  <img src="https://img.shields.io/badge/Cursor-supported-6D28D9.svg" alt="Cursor">
+  <img src="https://img.shields.io/badge/OpenCode-supported-6D28D9.svg" alt="OpenCode">
+  <img src="https://img.shields.io/badge/Gemini_CLI-supported-6D28D9.svg" alt="Gemini CLI">
+  <img src="https://img.shields.io/badge/Hermes_%2F_CLI-supported-6D28D9.svg" alt="Hermes CLI">
 </p>
 
 <p align="center">
@@ -35,6 +46,39 @@ Zero Electron. Zero cloud servers. Zero telemetry. Runs 100% locally on **macOS*
 
 ---
 
+## Language Support
+
+Every language below is indexed locally in pure Go (`CGO_ENABLED=0`, zero external language servers, zero per-language setup) with cross-file import/alias resolution (`tsconfig.json`, `go.mod`, Python modules, barrel files), call graphs, HTTP route extraction, ORM table lineage, circular-import detection, and affected-test mapping:
+
+<p align="center">
+  <img src="assets/languages/go.svg" width="92" height="92" alt="Go" />
+  <img src="assets/languages/typescript.svg" width="92" height="92" alt="TypeScript" />
+  <img src="assets/languages/javascript.svg" width="92" height="92" alt="JavaScript" />
+  <img src="assets/languages/react.svg" width="92" height="92" alt="React" />
+  <img src="assets/languages/python.svg" width="92" height="92" alt="Python" />
+  <img src="assets/languages/rust.svg" width="92" height="92" alt="Rust" />
+  <img src="assets/languages/dart.svg" width="92" height="92" alt="Dart" />
+  <img src="assets/languages/php.svg" width="92" height="92" alt="PHP" />
+  <img src="assets/languages/java.svg" width="92" height="92" alt="Java" />
+  <img src="assets/languages/kotlin.svg" width="92" height="92" alt="Kotlin" />
+  <img src="assets/languages/swift.svg" width="92" height="92" alt="Swift" />
+  <img src="assets/languages/csharp.svg" width="92" height="92" alt="C#" />
+  <img src="assets/languages/ruby.svg" width="92" height="92" alt="Ruby" />
+  <img src="assets/languages/c.svg" width="92" height="92" alt="C" />
+  <img src="assets/languages/cpp.svg" width="92" height="92" alt="C++" />
+  <img src="assets/languages/vue.svg" width="92" height="92" alt="Vue" />
+  <img src="assets/languages/svelte.svg" width="92" height="92" alt="Svelte" />
+  <img src="assets/languages/astro.svg" width="92" height="92" alt="Astro" />
+  <img src="assets/languages/sql.svg" width="92" height="92" alt="SQL" />
+  <img src="assets/languages/prisma.svg" width="92" height="92" alt="Prisma" />
+  <img src="assets/languages/terraform.svg" width="92" height="92" alt="Terraform" />
+  <img src="assets/languages/markdown.svg" width="92" height="92" alt="Markdown" />
+</p>
+
+<sub>Full `go/ast` parsing for Go plus deep pure-Go extraction across `.ts/.tsx/.js/.jsx/.mjs`, `.py`, `.rs`, `.dart`, `.php`, `.java`, `.kt`, `.swift`, `.cs`, `.rb`, `.c/.h`, `.cpp/.cc/.hpp`, `.vue`, `.svelte`, `.astro`, `.sql`, `.prisma`, `.tf`, and Markdown / Canvas / Base / PDF vaults.</sub>
+
+---
+
 ## 1. Built First for AI Coding Agents (MCP Brain)
 
 <p align="center">
@@ -46,9 +90,9 @@ Modern coding agents (Claude Code, Cursor, Antigravity, Codex CLI, Gemini CLI, O
 | Capability | Raw File / Grep Agents | Agents Wired to Axoloom MCP |
 | :--- | :--- | :--- |
 | **Session Startup** | Cold start; re-reads giant `README` or guesses conventions | `axoloom_session_boot` loads project lock, standing directives, `[!important]` guardrails, and active Git drift |
-| **Context Cost per Task** | `30,000 - 60,000` tokens of full-file dumps | `<= 1,500` tokens via 3-hop BM25 + graph spreading activation (`20x-30x` smaller) |
-| **Symbol Inspection** | Reads an entire 2,500-line file to inspect one handler | `axoloom_read_symbol` returns exact line-numbered function source + callers + tests + linked notes |
-| **Refactoring Safety** | Edits shared functions or SQL columns blindly | `axoloom_blast_radius` & `axoloom_diff_impact` map upstream callers, ORM tables, and unit tests before commit |
+| **Context Cost per Task** | `30,000 - 60,000` tokens of full-file dumps | `<= 1,500` tokens via `axoloom_explore` / `axoloom_context` with cross-call SHA-256 deduplication (`20x-30x` smaller) |
+| **Symbol Inspection** | Reads an entire 2,500-line file to inspect one handler | `axoloom_read_symbol` & `axoloom_explore` return exact line-numbered source + callers + tests + linked notes |
+| **Refactoring Safety** | Edits shared functions or SQL columns blindly | `axoloom_blast_radius`, `axoloom_diff_impact`, `axoloom cycles`, and `axoloom affected` map callers, cycles, tables, and unit tests before commit |
 | **Cross-Harness Learning** | Corrections stay trapped inside one chat thread | `axoloom_remember` persists rules once so every AI client on your machine inherits them immediately |
 
 <p align="center">
@@ -175,7 +219,7 @@ axoloom harness sync --dir ~ --global
 
 ## Model Context Protocol (MCP) Reference
 
-Axoloom implements the full MCP `stdio` specification (**14 Tools**, **4 Resources**, and **2 Slash Prompts**) with automatic incremental SHA-256 re-indexing during active sessions so agents always query fresh code and notes.
+Axoloom implements the full MCP `stdio` specification (**15 Tools**, **4 Resources**, and **2 Slash Prompts**) with automatic incremental SHA-256 re-indexing during active sessions so agents always query fresh code and notes.
 
 ```json
 {
@@ -188,11 +232,12 @@ Axoloom implements the full MCP `stdio` specification (**14 Tools**, **4 Resourc
 }
 ```
 
-### 14 Exposed MCP Tools
+### 15 Exposed MCP Tools
 
 | Tool | Purpose |
 | :--- | :--- |
 | `axoloom_session_boot` | Load standing user directives, project guardrails, active `.base`/`.canvas` board status, device handoffs, and uncommitted Git drift at session start. |
+| `axoloom_explore` | Single-call unified codebase explorer: runs 2-hop graph crawl + inline line-numbered symbol source + related unit tests, with cross-call SHA-256 deduplication so repeated lookups never burn tokens twice. |
 | `axoloom_context` | Fetch a token-budgeted 3-hop context packet (`<= 1,500 tokens`) combining BM25-ranked notes, backlinks, and woven AST symbols with measured compression ratio. |
 | `axoloom_read_symbol` | Read the exact line-numbered source code of a single function, method, route, or type along with its callers, tests, and linked specs. |
 | `axoloom_read_note` | Read the full Markdown (or extracted PDF text) of any vault note with its guardrails, backlinks, and linked code symbols. |
@@ -218,7 +263,7 @@ Axoloom implements the full MCP `stdio` specification (**14 Tools**, **4 Resourc
 
 All parsers run 100% offline in pure Go (`0` external language servers, `0` external API calls):
 
-- **Languages & Routes:** Go (`go/ast`), TypeScript / JavaScript / React / NestJS (`@Controller`, `@Get`, `app.post`, components, hooks, class methods), Python / FastAPI / Flask, Dart / Flutter, and raw `.sql` DDL/queries.
+- **22 Languages & Cross-File Resolution:** Full `go/ast` for Go plus pure-Go parsers across TypeScript / JavaScript / React / Next.js / NestJS, Python (FastAPI / Flask), Rust, Dart / Flutter, PHP (Laravel / Symfony), Java (Spring), Kotlin, Swift, C# (ASP.NET), Ruby (Rails), C / C++, Vue, Svelte, Astro, Terraform (`.tf`), raw `.sql`, and Markdown vaults, backed by a deterministic import/alias resolver (`tsconfig.json` paths, `go.mod` module paths, Python package imports, barrel `index.*` files), circular-import detector (`axoloom cycles`), and affected-test selector (`axoloom affected`).
 - **ORM Schema Lineage:** Prisma (`schema.prisma`), Drizzle (`pgTable`, `mysqlTable`, `sqliteTable`), TypeORM (`@Entity`), and SQLAlchemy (`__tablename__`).
 - **Strictly Local Loopback (`127.0.0.1`):** `axoloom serve` binds exclusively to `127.0.0.1:7470` on your own machine by default with strict `Host` DNS-rebinding rejection, `Sec-Fetch-Site: cross-site` CSRF blocking, `Content-Security-Policy: default-src 'self'`, `filepath.EvalSymlinks` traversal protection, anti-SSRF redirect guards on `axoloom clip`, and browser-extension write-only endpoint isolation.
 
@@ -242,8 +287,11 @@ axoloom serve    [--dir <path>] [--addr 127.0.0.1:7470]
 axoloom mcp      [--dir <path>]
 axoloom harness  [status|sync] [--dir <path>] [--global] [--json]
 axoloom boot     [--dir <path>] [--project <name>] [--json] [query]
-axoloom context  [--dir <path>] [--project <name>] [--budget 1500] <query>
+axoloom explore  [--dir <path>] [--project <name>] [--budget 1500] [--json] <query>
+axoloom context  [--dir <path>] [--project <name>] [--budget 1500] [--json] <query>
 axoloom blast    [--dir <path>] [--json] <symbol-or-file>
+axoloom cycles   [--dir <path>] [--project <name>] [--json]
+axoloom affected [--dir <path>] [--project <name>] [--json] [files...]
 axoloom drift    [--dir <path>] [--project <name>] [--json]
 axoloom remember [--dir <path>] [--scope global|<project>] <title> <body>
 axoloom clip     [--dir <path>] [--folder Inbox] <url-or-pdf>
