@@ -360,3 +360,70 @@ export function testBeta() {
 		}
 	}
 }
+
+func TestV072ExploreHardTokenBudgetAndPrefixCollision(t *testing.T) {
+	tmp := t.TempDir()
+	vaultDir := filepath.Join(tmp, "vault")
+	coreDir := filepath.Join(tmp, "crm-core")
+	mobileDir := filepath.Join(tmp, "crm-core-mobile")
+	for _, d := range []string{vaultDir, coreDir, mobileDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	longBody := strings.Repeat("  const step = validatePayload(input);\n", 120)
+	coreTS := "export function syncContactRecord(input: string) {\n" + longBody + "  return input;\n}\n"
+	mobileTS := "export function syncContactRecord(input: string) {\n  return 'mobile-only-marker:' + input;\n}\n"
+	_ = os.WriteFile(filepath.Join(coreDir, "sync.ts"), []byte(coreTS), 0o644)
+	_ = os.WriteFile(filepath.Join(mobileDir, "sync.ts"), []byte(mobileTS), 0o644)
+	_ = os.WriteFile(filepath.Join(vaultDir, "Mobile.md"), []byte("---\ntitle: Mobile Only\nproject: crm-core-mobile\n---\n> [!important] Mobile Secret Guard\n> mobile-only-guardrail-token\n"), 0o644)
+
+	st, err := store.Open(filepath.Join(tmp, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_, _ = indexer.IndexVault(st, vaultDir)
+	_, _ = indexer.IndexCodeRepo(st, coreDir)
+	_, _ = indexer.IndexCodeRepo(st, mobileDir)
+	_ = st.ResolveEdges()
+
+	srv := &mcp.Server{
+		Store:   st,
+		WorkDir: tmp,
+		Vault:   vaultDir,
+		Repos:   []string{coreDir, mobileDir},
+	}
+
+	// 1. Prefix collision: crm-core MUST NOT leak crm-core-mobile
+	exp, isErr := srv.ExecuteTool("axoloom_explore", map[string]any{
+		"query":         "syncContactRecord",
+		"project":       "crm-core",
+		"budget_tokens": 1200,
+	})
+	if isErr {
+		t.Fatalf("unexpected error: %s", exp)
+	}
+	if strings.Contains(exp, "crm-core-mobile") || strings.Contains(exp, "mobile-only-marker") || strings.Contains(exp, "mobile-only-guardrail-token") {
+		t.Fatalf("prefix collision leak in axoloom_explore: %s", exp)
+	}
+	if tok := store.EstimateTokens(exp); tok > 1200 {
+		t.Fatalf("explore exceeded budget_tokens=1200: got %d tokens", tok)
+	}
+
+	// 2. Small hard budget cap (300 tokens) must still hold on oversized function body
+	expSmall, isErr := srv.ExecuteTool("axoloom_explore", map[string]any{
+		"query":         "syncContactRecord",
+		"project":       "crm-core",
+		"budget_tokens": 300,
+		"force":         true,
+	})
+	if isErr {
+		t.Fatalf("unexpected error: %s", expSmall)
+	}
+	if tok := store.EstimateTokens(expSmall); tok > 300 {
+		t.Fatalf("explore exceeded small budget_tokens=300: got %d tokens (%d bytes)", tok, len(expSmall))
+	}
+}

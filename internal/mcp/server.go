@@ -644,7 +644,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		}
 		var impacts []fileImpactEntry
 		for _, st := range states {
-			if proj != "" && st.Kind != "vault" && !strings.Contains(strings.ToLower(st.Name), proj) {
+			if proj != "" && st.Kind != "vault" && !strings.EqualFold(strings.TrimSpace(st.Name), proj) {
 				continue
 			}
 			for _, ch := range st.Changes {
@@ -697,15 +697,18 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 			return "query is required", true
 		}
 		proj := strings.TrimSpace(strArg("project"))
-		budget := intArg("budget_tokens", 2200)
-		if budget < 600 {
-			budget = 600
+		budget := intArg("budget_tokens", 1500)
+		if budget <= 0 {
+			budget = 1500
+		}
+		if budget < 120 {
+			budget = 120
 		}
 		force := boolArg("force")
 
-		ctxBudget := budget / 2
-		if ctxBudget < 800 {
-			ctxBudget = 800
+		ctxBudget := budget * 45 / 100
+		if ctxBudget < 120 {
+			ctxBudget = budget
 		}
 		pkt, err := s.Store.BuildContextPacket(query, proj, ctxBudget)
 		if err != nil {
@@ -727,8 +730,8 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 
 		var snippets []exploredSnippet
 		sourceBudgetChars := (budget - pkt.EstimatedTokens) * 4
-		if sourceBudgetChars < 2000 {
-			sourceBudgetChars = 2000
+		if sourceBudgetChars < 240 {
+			sourceBudgetChars = 240
 		}
 		usedChars := 0
 		seenTarget := map[string]bool{}
@@ -834,15 +837,96 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 			})
 		}
 
-		return marshalCompact(map[string]any{
-			"query":       query,
-			"project":     proj,
-			"guardrails":  pkt.Guardrails,
-			"notes":       pkt.Notes,
-			"code_source": snippets,
-			"symbols":     pkt.CodeSymbols,
-			"crawl":       pkt.Crawl,
-		}), false
+		// Enforce strict measured final-output token cap against budget_tokens
+		exploreResp := struct {
+			Query      string             `json:"query"`
+			Project    string             `json:"project,omitempty"`
+			Guardrails []store.Guardrail  `json:"guardrails,omitempty"`
+			Notes      []store.NoteHit    `json:"notes,omitempty"`
+			CodeSource []exploredSnippet  `json:"code_source,omitempty"`
+			Symbols    []store.CodeHit    `json:"symbols,omitempty"`
+			Crawl      store.CrawlStats   `json:"crawl"`
+		}{
+			Query:      query,
+			Project:    proj,
+			Guardrails: pkt.Guardrails,
+			Notes:      pkt.Notes,
+			CodeSource: snippets,
+			Symbols:    pkt.CodeSymbols,
+			Crawl:      pkt.Crawl,
+		}
+		measureExplore := func() (string, int) {
+			raw := marshalCompact(exploreResp)
+			return raw, store.EstimateTokens(raw)
+		}
+		rawOut, tokOut := measureExplore()
+		if tokOut > budget {
+			// 1. Drop redundant symbols list when code_source already carries verbatim hits
+			if len(exploreResp.CodeSource) > 0 {
+				exploreResp.Symbols = nil
+				rawOut, tokOut = measureExplore()
+			}
+			// 2. Trim tail notes & tail code_source snippets
+			for tokOut > budget && len(exploreResp.Notes) > 1 {
+				exploreResp.Notes = exploreResp.Notes[:len(exploreResp.Notes)-1]
+				rawOut, tokOut = measureExplore()
+			}
+			for tokOut > budget && len(exploreResp.CodeSource) > 1 {
+				exploreResp.CodeSource = exploreResp.CodeSource[:len(exploreResp.CodeSource)-1]
+				rawOut, tokOut = measureExplore()
+			}
+			// 3. Drop remaining notes if verbatim primary source needs space
+			if tokOut > budget && len(exploreResp.Notes) > 0 && len(exploreResp.CodeSource) > 0 {
+				exploreResp.Notes = nil
+				rawOut, tokOut = measureExplore()
+			}
+			// 4. Trim primary code snippet cleanly on a newline/UTF-8 boundary
+			if tokOut > budget && len(exploreResp.CodeSource) > 0 {
+				excessBytes := (tokOut - budget) * 4
+				code := exploreResp.CodeSource[0].Code
+				keepBytes := len(code) - excessBytes - 48
+				if keepBytes < 48 {
+					keepBytes = 48
+				}
+				if keepBytes < len(code) {
+					cut := store.TruncateUTF8(code, keepBytes)
+					if nl := strings.LastIndex(cut, "\n"); nl > 32 {
+						cut = cut[:nl] + "\n... [truncated to fit budget_tokens]"
+					}
+					exploreResp.CodeSource[0].Code = cut
+					rawOut, tokOut = measureExplore()
+				}
+			}
+			// 5. Trim verbose guardrail/note bodies for ultra-small budgets
+			for round := 0; round < 5 && tokOut > budget; round++ {
+				changed := false
+				for i := range exploreResp.Guardrails {
+					if len(exploreResp.Guardrails[i].Body) > 40 {
+						exploreResp.Guardrails[i].Body = store.TruncateUTF8(exploreResp.Guardrails[i].Body, len(exploreResp.Guardrails[i].Body)/2)
+						changed = true
+					}
+				}
+				for i := range exploreResp.CodeSource {
+					if len(exploreResp.CodeSource[i].Code) > 48 {
+						exploreResp.CodeSource[i].Code = store.TruncateUTF8(exploreResp.CodeSource[i].Code, len(exploreResp.CodeSource[i].Code)/2)
+						changed = true
+					}
+				}
+				if !changed {
+					break
+				}
+				rawOut, tokOut = measureExplore()
+			}
+			if tokOut > budget && len(exploreResp.Symbols) > 0 {
+				exploreResp.Symbols = nil
+				rawOut, tokOut = measureExplore()
+			}
+			if tokOut > budget && len(exploreResp.Notes) > 0 {
+				exploreResp.Notes = nil
+				rawOut, tokOut = measureExplore()
+			}
+		}
+		return rawOut, false
 
 	case "axoloom_update_spec_status":
 		sel := strings.TrimSpace(strArg("note"))
@@ -962,7 +1046,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		}
 		chosen := br.MatchedNodes[0]
 		for _, cand := range br.MatchedNodes {
-			if cand.Kind != "file" && (proj == "" || strings.Contains(strings.ToLower(cand.Project), proj)) {
+			if cand.Kind != "file" && (proj == "" || strings.EqualFold(strings.TrimSpace(cand.Project), proj)) {
 				chosen = cand
 				break
 			}
@@ -1080,7 +1164,7 @@ func toolDefinitions() []map[string]any {
 				"properties": map[string]any{
 					"query":         map[string]any{"type": "string", "description": "Natural-language question, feature, bug, or symbol/file names."},
 					"project":       map[string]any{"type": "string", "description": "Optional project scope filter."},
-					"budget_tokens": map[string]any{"type": "integer", "description": "Max approximate token budget (default 2200)."},
+					"budget_tokens": map[string]any{"type": "integer", "description": "Estimated final-output token cap (~4 chars/token, default 1500)."},
 					"force":         map[string]any{"type": "boolean", "description": "Set true to re-emit verbatim source even if already delivered unchanged in this session."},
 				},
 			},

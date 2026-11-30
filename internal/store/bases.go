@@ -99,7 +99,7 @@ func (s *Store) BuildVaultBasePayload(vaultRoot, project, statusFilter, search s
 		}
 		statusSet[r.Status] = true
 
-		if projTrim != "" && !strings.Contains(strings.ToLower(r.Project), projTrim) {
+		if projTrim != "" && !strings.EqualFold(strings.TrimSpace(r.Project), projTrim) {
 			continue
 		}
 		if statTrim != "" && !strings.EqualFold(r.Status, statTrim) {
@@ -170,9 +170,9 @@ func (s *Store) BuildVaultBasePayload(vaultRoot, project, statusFilter, search s
 func (s *Store) ProjectStatusDigest(project string) []map[string]string {
 	q := `SELECT id, title, project, status FROM nodes WHERE kind = 'note' AND (id LIKE 'note:%' OR id LIKE 'canvas:%')`
 	var args []any
-	if strings.TrimSpace(project) != "" {
-		q += ` AND project LIKE ? COLLATE NOCASE`
-		args = append(args, "%"+project+"%")
+	if p := strings.TrimSpace(project); p != "" {
+		q += ` AND LOWER(TRIM(project)) = LOWER(?)`
+		args = append(args, p)
 	}
 	q += ` ORDER BY CASE WHEN id LIKE 'canvas:%' THEN 0 ELSE 1 END, title ASC LIMIT 18`
 
@@ -292,8 +292,8 @@ func (s *Store) SuggestAutocomplete(mode, query, project string, limit int) []Au
 			args = append(args, "%"+q+"%", "%"+q+"%")
 		}
 		if proj != "" {
-			sqlStr += ` ORDER BY CASE WHEN project LIKE ? COLLATE NOCASE THEN 0 ELSE 1 END, LENGTH(title) ASC LIMIT ?`
-			args = append(args, "%"+proj+"%", limit)
+			sqlStr += ` ORDER BY CASE WHEN LOWER(TRIM(project)) = LOWER(?) THEN 0 ELSE 1 END, LENGTH(title) ASC LIMIT ?`
+			args = append(args, proj, limit)
 		} else {
 			sqlStr += ` ORDER BY LENGTH(title) ASC LIMIT ?`
 			args = append(args, limit)
@@ -331,8 +331,8 @@ func (s *Store) SuggestAutocomplete(mode, query, project string, limit int) []Au
 		args = append(args, q+"%")
 	}
 	if proj != "" {
-		sqlStr += ` ORDER BY CASE WHEN project LIKE ? COLLATE NOCASE THEN 0 ELSE 1 END, LENGTH(name) ASC LIMIT ?`
-		args = append(args, "%"+proj+"%", limit)
+		sqlStr += ` ORDER BY CASE WHEN LOWER(TRIM(project)) = LOWER(?) THEN 0 ELSE 1 END, LENGTH(name) ASC LIMIT ?`
+		args = append(args, proj, limit)
 	} else {
 		sqlStr += ` ORDER BY LENGTH(name) ASC LIMIT ?`
 		args = append(args, limit)

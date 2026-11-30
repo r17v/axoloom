@@ -8,7 +8,7 @@
 </h3>
 
 <p align="center">
-  <a href="https://github.com/r17v/axoloom/releases/tag/v0.7.1"><img src="https://img.shields.io/badge/Release-v0.7.1-5C45B9.svg" alt="Release v0.7.1"></a>
+  <a href="https://github.com/r17v/axoloom/releases/tag/v0.7.2"><img src="https://img.shields.io/badge/Release-v0.7.2-5C45B9.svg" alt="Release v0.7.2"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-475569.svg" alt="Apache 2.0 License"></a>
   <a href="https://github.com/r17v/axoloom/actions"><img src="https://img.shields.io/badge/Go-1.26%2B_Pure_Zero--CGo-00ADD8.svg" alt="Pure Go Zero CGo"></a>
   <a href="#language-support"><img src="https://img.shields.io/badge/Languages-22_Supported-2563EB.svg" alt="22 Languages Supported"></a>
@@ -39,8 +39,8 @@
 
 **Axoloom** is a local-first, single-binary (`CGO_ENABLED=0`) synaptic graph and Model Context Protocol (MCP) brain backed by SQLite FTS5. It solves two daily problems in one lightweight workspace:
 
-1. **Primary Mission: Give AI Coding Agents Long-Term Architectural Memory.** Instead of burning 40,000+ tokens on blind `grep` loops and forgetting project rules every new chat, agents query Axoloom over MCP (`stdio`) or CLI and receive a surgical **3-hop synaptic context packet (`<= 1,500 tokens`, `20x-30x` smaller than raw files)** containing your standing directives, permanent `[!important]` guardrails, linked specs, exact `file:line` AST symbols, upstream callers, SQL table lineage, and unit tests.
-2. **Human Companion: Your Personal Second-Brain & Markdown Vault.** Keep your personal study notes, engineering journals, architecture specs, `.canvas` whiteboards, `.base` Kanban boards, PDFs, and web clips as plain local files on disk without running a heavy Electron app. Because your personal notes and live code share the same synaptic graph, your AI agents automatically understand *why* you made a decision without repeating prompts.
+1. **Primary Mission: Give AI Coding Agents Grounded Architectural Memory.** Instead of burning 40,000+ tokens on blind `grep` loops and losing project rules across sessions, agents query Axoloom over MCP (`stdio`) or CLI and receive a surgical **3-hop synaptic context packet (`<= 1,500` estimated tokens at `~4 chars/token`, enforced on final serialized payload)** containing your standing directives, permanent `[!important]` guardrails, linked specs, exact `file:line` AST symbols, upstream callers, SQL table lineage, and unit tests. This lowers retrieval-related hallucination risk and trims input context size without relying on model-specific cloud services.
+2. **Human Companion: Lightweight Local Markdown Vault & Graph Companion.** Keep your personal study notes, engineering journals, architecture specs, `.canvas` whiteboards, `.base` Kanban boards, PDFs, and web clips as plain local files on disk without running a heavy Electron process. Because your local Markdown notes and live code share the same synaptic graph, your AI agents automatically read *why* you made a decision without repeating prompts.
 
 Zero Electron. Zero cloud servers. Zero telemetry. Runs 100% locally on **macOS**, **Linux**, **Windows**, and **Android / HarmonyOS via Termux (`arm64`)**.
 
@@ -90,7 +90,7 @@ Modern coding agents (Claude Code, Cursor, Antigravity, Codex CLI, Gemini CLI, O
 | Capability | Raw File / Grep Agents | Agents Wired to Axoloom MCP |
 | :--- | :--- | :--- |
 | **Session Startup** | Cold start; re-reads giant `README` or guesses conventions | `axoloom_session_boot` loads project lock, standing directives, `[!important]` guardrails, and active Git drift |
-| **Context Cost per Task** | `30,000 - 60,000` tokens of full-file dumps | `<= 1,500` tokens via `axoloom_explore` / `axoloom_context` with cross-call SHA-256 deduplication (`20x-30x` smaller) |
+| **Context Cost per Task** | `30,000 - 60,000` estimated tokens of full-file dumps | Enforced `<= 1,500` estimated context budget (`~4 chars/token`) via `axoloom_explore` / `axoloom_context` + cross-call SHA-256 deduplication |
 | **Symbol Inspection** | Reads an entire 2,500-line file to inspect one handler | `axoloom_read_symbol` & `axoloom_explore` return exact line-numbered source + callers + tests + linked notes |
 | **Refactoring Safety** | Edits shared functions or SQL columns blindly | `axoloom_blast_radius`, `axoloom_diff_impact`, `axoloom cycles`, and `axoloom affected` map callers, cycles, tables, and unit tests before commit |
 | **Cross-Harness Learning** | Corrections stay trapped inside one chat thread | `axoloom_remember` persists rules once so every AI client on your machine inherits them immediately |

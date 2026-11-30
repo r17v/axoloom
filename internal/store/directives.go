@@ -85,9 +85,9 @@ func (s *Store) ListDirectives(project string) ([]Directive, error) {
 		rows, err = s.db.Query(`
 			SELECT id, scope, category, title, body, source, updated_at
 			FROM directives
-			WHERE LOWER(scope) = 'global' OR scope LIKE ? COLLATE NOCASE
-			ORDER BY CASE WHEN LOWER(scope) = 'global' THEN 0 ELSE 1 END, id ASC
-		`, "%"+proj+"%")
+			WHERE LOWER(TRIM(scope)) = 'global' OR LOWER(TRIM(scope)) = LOWER(?)
+			ORDER BY CASE WHEN LOWER(TRIM(scope)) = 'global' THEN 0 ELSE 1 END, id ASC
+		`, proj)
 	} else {
 		rows, err = s.db.Query(`
 			SELECT id, scope, category, title, body, source, updated_at

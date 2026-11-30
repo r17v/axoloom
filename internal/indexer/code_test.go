@@ -430,3 +430,174 @@ def next_fn():
 		t.Fatalf("expected synthesized Blueprint Flow tour with >=3 nodes, got %+v", tours)
 	}
 }
+
+func TestAll22LanguagesCoverageAndMalformedSyntax(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "matrix-repo")
+	if err := os.MkdirAll(filepath.Join(repo, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	fixtures := map[string]string{
+		"src/helper.js": `export function formatMoney(cents) {
+  return (cents / 100).toFixed(2);
+}
+`,
+		"src/module.mjs": `import { formatMoney } from "./helper.js";
+export function buildSummary(total) {
+  return formatMoney(total);
+}
+`,
+		"src/Card.jsx": `import { formatMoney } from "./helper.js";
+export function PriceCard({ amount }) {
+  return <div>{formatMoney(amount)}</div>;
+}
+`,
+		"src/InvoiceService.java": `public class InvoiceService {
+  public int computeTotal(int qty, int price) {
+    return qty * price;
+  }
+}
+`,
+		"src/PaymentRouter.kt": `class PaymentRouter {
+  fun routeCharge(amount: Int): Boolean {
+    return amount > 0
+  }
+}
+`,
+		"src/billing_job.rb": `class BillingJob
+  def run_settlement(order_id)
+    if order_id
+      return true
+    end
+    false
+  end
+end
+`,
+		"src/Widget.vue": `<script setup lang="ts">
+import { formatMoney } from "./helper.js";
+export function loadWidget(val: number) {
+  return formatMoney(val);
+}
+</script>
+<template>
+  <PriceCard />
+</template>
+`,
+		"src/Banner.svelte": `<script lang="ts">
+import { formatMoney } from "./helper.js";
+export function renderBanner(val: number) {
+  return formatMoney(val);
+}
+</script>
+<PriceCard />
+`,
+		"src/checksum.c": `#include "checksum.h"
+int compute_crc(const char *buf, int len) {
+  int sum = 0;
+  for (int i = 0; i < len; i++) {
+    sum += buf[i];
+  }
+  return sum;
+}
+`,
+		"src/checksum.h": `int compute_crc(const char *buf, int len);
+`,
+		// Malformed / unclosed braces and incomplete string must never panic or loop infinitely
+		"src/broken.ts": `export function unclosedHandler(x: string) {
+  const s = "unterminated string {
+  if (x) {
+    return x;
+`,
+	}
+
+	for rel, content := range fixtures {
+		p := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st, err := store.Open(filepath.Join(tmp, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cnt, err := indexer.IndexCodeRepo(st, repo)
+	if err != nil || cnt != len(fixtures) {
+		t.Fatalf("expected %d fixture files indexed, got cnt=%d err=%v", len(fixtures), cnt, err)
+	}
+	if err := st.ResolveEdges(); err != nil {
+		t.Fatal(err)
+	}
+
+	nodes, edges, err := st.ProjectNodesAndEdges("matrix-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]store.Node{}
+	for _, n := range nodes {
+		found[n.Kind+":"+n.Name] = n
+	}
+
+	expected := []string{
+		"function:formatMoney",
+		"function:buildSummary",
+		"function:PriceCard",
+		"type:InvoiceService",
+		"function:computeTotal",
+		"type:PaymentRouter",
+		"function:routeCharge",
+		"type:BillingJob",
+		"function:run_settlement",
+		"function:loadWidget",
+		"function:renderBanner",
+		"function:compute_crc",
+		"function:unclosedHandler",
+	}
+	for _, key := range expected {
+		n, ok := found[key]
+		if !ok {
+			t.Fatalf("missing extracted symbol %q from 22-language matrix", key)
+		}
+		if n.LineStart < 1 || n.LineEnd < n.LineStart {
+			t.Fatalf("invalid line span for %q: %d..%d", key, n.LineStart, n.LineEnd)
+		}
+	}
+
+	// Verify Ruby multi-line def end detection (lines 2..7)
+	rbFn := found["function:run_settlement"]
+	if rbFn.LineStart != 2 || rbFn.LineEnd != 7 {
+		t.Fatalf("expected Ruby run_settlement lines 2..7, got %d..%d", rbFn.LineStart, rbFn.LineEnd)
+	}
+	// Verify C multi-line function end detection in checksum.c (lines 2..8, distinct from checksum.h prototype on line 1)
+	var cFn store.Node
+	for _, n := range nodes {
+		if n.Kind == "function" && n.Name == "compute_crc" && filepath.Base(n.Path) == "checksum.c" {
+			cFn = n
+		}
+	}
+	if cFn.LineStart != 2 || cFn.LineEnd != 8 {
+		t.Fatalf("expected C compute_crc in checksum.c lines 2..8, got %d..%d", cFn.LineStart, cFn.LineEnd)
+	}
+
+	// Verify resolved imports across .mjs, .jsx, .vue, .svelte, and .c -> .h
+	resolved := map[string]bool{}
+	for _, e := range edges {
+		if e.Rel == "imports" && e.DstID != "" {
+			resolved[e.SrcID+"->"+e.DstID] = true
+		}
+	}
+	for _, want := range []string{
+		"file:matrix-repo:src/module.mjs->file:matrix-repo:src/helper.js",
+		"file:matrix-repo:src/Card.jsx->file:matrix-repo:src/helper.js",
+		"file:matrix-repo:src/Widget.vue->file:matrix-repo:src/helper.js",
+		"file:matrix-repo:src/Banner.svelte->file:matrix-repo:src/helper.js",
+		"file:matrix-repo:src/checksum.c->file:matrix-repo:src/checksum.h",
+	} {
+		if !resolved[want] {
+			t.Fatalf("missing resolved import edge %q; got %v", want, resolved)
+		}
+	}
+}

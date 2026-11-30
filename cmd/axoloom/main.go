@@ -23,7 +23,7 @@ import (
 	"github.com/r17v/axoloom/internal/webui"
 )
 
-const version = "0.7.1"
+const version = "0.7.2"
 
 type multiFlag []string
 
@@ -799,7 +799,7 @@ func cmdExplore(args []string) error {
 	fs := flag.NewFlagSet("explore", flag.ContinueOnError)
 	dir := fs.String("dir", ".", "Workspace directory")
 	project := fs.String("project", "", "Filter by project")
-	budget := fs.Int("budget", 2200, "Token budget")
+	budget := fs.Int("budget", 1500, "Estimated final-output token cap (~4 chars/token)")
 	asJSON := fs.Bool("json", false, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err

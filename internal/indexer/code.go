@@ -37,6 +37,7 @@ var (
 	rustSymbolRe    = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:(struct|enum|trait|type|mod)\s+([A-Za-z_][A-Za-z0-9_]*)|fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\())`)
 	swiftSymbolRe   = regexp.MustCompile(`^(?:(?:public|private|fileprivate|internal|open|final|indirect|override|static|class|mutating)\s+)*(?:(class|struct|enum|protocol|actor|extension)\s+([A-Za-z_][A-Za-z0-9_]*)|func\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\())`)
 	jvmSymbolRe     = regexp.MustCompile(`^(?:(?:public|private|protected|internal|abstract|final|open|sealed|data|static|suspend|override|inline)\s+)*(?:(class|interface|enum|object|record)\s+([A-Za-z_][A-Za-z0-9_]*)|fun\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\())`)
+	javaMethodRe    = regexp.MustCompile(`^(?:(?:public|private|protected|static|final|abstract|synchronized|native|default)\s+)+(?:<[^>]+>\s+)?[A-Za-z_][A-Za-z0-9_<>,?\[\].]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 	rubySymbolRe    = regexp.MustCompile(`^(?:(class|module)\s+([A-Z][A-Za-z0-9_:]*)|def\s+(?:self\.)?([A-Za-z_][A-Za-z0-9_!?]*))`)
 	csSymbolRe      = regexp.MustCompile(`^(?:(?:public|private|protected|internal|static|abstract|sealed|partial|readonly|async|override|virtual)\s+)*(?:(class|struct|interface|record|enum)\s+([A-Za-z_][A-Za-z0-9_]*)|[A-Za-z_][A-Za-z0-9_<>,?\[\]\s]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*\()`)
 	csRouteAttrRe   = regexp.MustCompile(`^\[(?:Route|HttpGet|HttpPost|HttpPut|HttpDelete|HttpPatch)\(\s*"([^"]+)"\s*\)\]`)
@@ -921,6 +922,23 @@ func parseDeepLightweight(project, absPath, relSlash, ext, content string, resol
 						LineStart: ln,
 						LineEnd:   ln,
 						Summary:   fmt.Sprintf("%s %s in %s", strings.TrimPrefix(ext, "."), title, relSlash),
+					})
+					currentScopeID = symID
+				}
+			} else if ext == ".java" {
+				if jmm := javaMethodRe.FindStringSubmatch(line); jmm != nil && !callStopwords[jmm[1]] {
+					name := jmm[1]
+					symID := fmt.Sprintf("function:%s:%s:%s:%d", project, relSlash, name, ln)
+					nodes = append(nodes, store.Node{
+						ID:        symID,
+						Kind:      "function",
+						Name:      name,
+						Title:     "method " + name,
+						Project:   project,
+						Path:      absPath,
+						LineStart: ln,
+						LineEnd:   ln,
+						Summary:   fmt.Sprintf("java method %s in %s", name, relSlash),
 					})
 					currentScopeID = symID
 				}

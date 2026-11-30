@@ -178,8 +178,7 @@ func (s *Store) ComputeDriftReport(repos []string, project string) (DriftReport,
 		if projFilter == "" {
 			return true
 		}
-		lp := strings.ToLower(p)
-		return lp == projFilter || strings.Contains(lp, projFilter)
+		return strings.ToLower(strings.TrimSpace(p)) == projFilter
 	}
 
 	// 1. Live Git Working-Tree Diff & Blast Lookup
@@ -271,8 +270,8 @@ func (s *Store) ComputeDriftReport(repos []string, project string) (DriftReport,
 	`
 	var bArgs []any
 	if projFilter != "" {
-		bSQL += ` AND n.project LIKE ? COLLATE NOCASE`
-		bArgs = append(bArgs, "%"+project+"%")
+		bSQL += ` AND LOWER(TRIM(n.project)) = LOWER(?)`
+		bArgs = append(bArgs, projFilter)
 	}
 	bSQL += ` ORDER BY n.project ASC, e.line ASC LIMIT 120`
 
@@ -340,8 +339,8 @@ func (s *Store) ComputeDriftReport(repos []string, project string) (DriftReport,
 	`
 	var uArgs []any
 	if projFilter != "" {
-		uSQL += ` AND n.project LIKE ? COLLATE NOCASE`
-		uArgs = append(uArgs, "%"+project+"%")
+		uSQL += ` AND LOWER(TRIM(n.project)) = LOWER(?)`
+		uArgs = append(uArgs, projFilter)
 	}
 	uSQL += ` LIMIT 80`
 

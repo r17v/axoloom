@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -642,8 +643,8 @@ func (s *Store) ListGuardrails(project string, limit int) ([]Guardrail, error) {
 	}
 	var rows *sql.Rows
 	var err error
-	if strings.TrimSpace(project) != "" {
-		rows, err = s.db.Query(`SELECT project, source_path, title, body FROM guardrails WHERE project LIKE ? COLLATE NOCASE LIMIT ?`, "%"+project+"%", limit)
+	if p := strings.TrimSpace(project); p != "" {
+		rows, err = s.db.Query(`SELECT project, source_path, title, body FROM guardrails WHERE LOWER(TRIM(project)) = LOWER(?) LIMIT ?`, p, limit)
 	} else {
 		rows, err = s.db.Query(`SELECT project, source_path, title, body FROM guardrails LIMIT ?`, limit)
 	}
@@ -720,8 +721,132 @@ func buildFTSQuery(raw string) string {
 	return strings.Join(parts, " OR ")
 }
 
-func estimateTokens(s string) int {
+// EstimateTokens returns a deterministic character-based token proxy ((bytes + 3) / 4).
+func EstimateTokens(s string) int {
 	return (len(s) + 3) / 4
+}
+
+func estimateTokens(s string) int {
+	return EstimateTokens(s)
+}
+
+// TruncateUTF8 shortens s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func TruncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 3 {
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut]
+	}
+	cut := maxBytes - 3
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.TrimRight(s[:cut], " \t\n\r") + "..."
+}
+
+func sameProjectScope(a, b string) bool {
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+func enforcePacketBudget(pkt *ContextPacket, budget int) {
+	if budget <= 0 {
+		return
+	}
+	measure := func() int {
+		raw, err := json.Marshal(pkt)
+		if err != nil {
+			return pkt.EstimatedTokens
+		}
+		return EstimateTokens(string(raw))
+	}
+
+	if measure() <= budget {
+		pkt.EstimatedTokens = measure()
+		return
+	}
+
+	// Step 1: Shed redundant activated_ids list first
+	pkt.ActivatedIDs = nil
+	if measure() <= budget {
+		pkt.EstimatedTokens = measure()
+		return
+	}
+
+	// Step 2: Trim lower-ranked tail notes, symbols, directives, and guardrails
+	for measure() > budget && len(pkt.Notes) > 1 {
+		pkt.Notes = pkt.Notes[:len(pkt.Notes)-1]
+	}
+	for measure() > budget && len(pkt.CodeSymbols) > 1 {
+		pkt.CodeSymbols = pkt.CodeSymbols[:len(pkt.CodeSymbols)-1]
+	}
+	for measure() > budget && len(pkt.Directives) > 1 {
+		pkt.Directives = pkt.Directives[:len(pkt.Directives)-1]
+	}
+	for measure() > budget && len(pkt.Guardrails) > 1 {
+		pkt.Guardrails = pkt.Guardrails[:len(pkt.Guardrails)-1]
+	}
+
+	// Step 3: Trim verbose text fields inside remaining top items safely on UTF-8 rune boundaries
+	for i := range pkt.Notes {
+		pkt.Notes[i].Backlinks = nil
+	}
+	for round := 0; round < 6 && measure() > budget; round++ {
+		changed := false
+		for i := range pkt.Guardrails {
+			if len(pkt.Guardrails[i].Body) > 48 {
+				pkt.Guardrails[i].Body = TruncateUTF8(pkt.Guardrails[i].Body, len(pkt.Guardrails[i].Body)/2)
+				changed = true
+			}
+		}
+		for i := range pkt.Directives {
+			if len(pkt.Directives[i].Body) > 40 {
+				pkt.Directives[i].Body = TruncateUTF8(pkt.Directives[i].Body, len(pkt.Directives[i].Body)/2)
+				changed = true
+			}
+		}
+		for i := range pkt.Notes {
+			if len(pkt.Notes[i].Summary) > 32 {
+				pkt.Notes[i].Summary = TruncateUTF8(pkt.Notes[i].Summary, len(pkt.Notes[i].Summary)/2)
+				changed = true
+			}
+		}
+		for i := range pkt.CodeSymbols {
+			if len(pkt.CodeSymbols[i].Callers) > 0 {
+				pkt.CodeSymbols[i].Callers = nil
+				changed = true
+			}
+			if len(pkt.CodeSymbols[i].Summary) > 32 {
+				pkt.CodeSymbols[i].Summary = TruncateUTF8(pkt.CodeSymbols[i].Summary, len(pkt.CodeSymbols[i].Summary)/2)
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+
+	// Step 4: Last-resort item shedding for extremely small budgets
+	if measure() > budget && len(pkt.Notes) > 0 {
+		pkt.Notes = nil
+	}
+	if measure() > budget && len(pkt.Directives) > 0 {
+		pkt.Directives = nil
+	}
+	if measure() > budget && len(pkt.Guardrails) > 0 {
+		pkt.Guardrails = nil
+	}
+	if measure() > budget && len(pkt.CodeSymbols) > 0 {
+		pkt.CodeSymbols = nil
+	}
+	pkt.EstimatedTokens = measure()
 }
 
 // BuildContextPacket performs 3-Hop Cortical Spreading Activation across Markdown notes,
@@ -730,27 +855,67 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 	if budget <= 0 {
 		budget = 1500
 	}
+	proj := strings.TrimSpace(project)
 	pkt := ContextPacket{
 		Query:       query,
-		Project:     project,
+		Project:     proj,
 		TokenBudget: budget,
 	}
 	used := 30
 
-	dirs, _ := s.ListDirectives(project)
+	dirCap := budget / 4
+	if dirCap < 30 {
+		dirCap = 30
+	}
+	dirs, _ := s.ListDirectives(proj)
 	for _, d := range dirs {
-		cost := estimateTokens(d.Title + " " + d.Body)
-		if used+cost > budget/4 && len(pkt.Directives) >= 3 {
+		avail := dirCap - (used - 30)
+		if avail < 16 {
+			break
+		}
+		if estimateTokens(d.Title+" "+d.Body)+12 > avail {
+			maxBodyBytes := (avail - estimateTokens(d.Title) - 12) * 4
+			if maxBodyBytes < 24 {
+				if len(pkt.Directives) > 0 {
+					break
+				}
+				maxBodyBytes = 24
+			}
+			d.Body = TruncateUTF8(d.Body, maxBodyBytes)
+		}
+		cost := 12 + estimateTokens(d.Title+" "+d.Body)
+		if used+cost > budget && len(pkt.Directives) > 0 {
 			break
 		}
 		pkt.Directives = append(pkt.Directives, d)
 		used += cost
 	}
 
-	guards, _ := s.ListGuardrails(project, 6)
+	guardCap := budget * 2 / 5
+	if guardCap < 50 {
+		guardCap = 50
+	}
+	guards, _ := s.ListGuardrails(proj, 6)
 	for _, g := range guards {
-		cost := estimateTokens(g.Title + " " + g.Body)
-		if used+cost > budget*2/5 && len(pkt.Guardrails) > 0 {
+		avail := guardCap
+		if rem := budget - used; rem < avail {
+			avail = rem
+		}
+		if avail < 20 {
+			break
+		}
+		if estimateTokens(g.Title+" "+g.Body)+16 > avail {
+			maxBodyBytes := (avail - estimateTokens(g.Title) - 16) * 4
+			if maxBodyBytes < 24 {
+				if len(pkt.Guardrails) > 0 {
+					break
+				}
+				maxBodyBytes = 24
+			}
+			g.Body = TruncateUTF8(g.Body, maxBodyBytes)
+		}
+		cost := 16 + estimateTokens(g.Title+" "+g.Body)
+		if used+cost > budget && len(pkt.Guardrails) > 0 {
 			break
 		}
 		pkt.Guardrails = append(pkt.Guardrails, g)
@@ -760,6 +925,7 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 	ftsQ := buildFTSQuery(query)
 	if ftsQ == "" {
 		pkt.EstimatedTokens = used
+		enforcePacketBudget(&pkt, budget)
 		return pkt, nil
 	}
 
@@ -792,9 +958,9 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 			  AND name = ? COLLATE NOCASE
 		`
 		dArgs := []any{tok}
-		if strings.TrimSpace(project) != "" {
-			dSQL += ` AND project LIKE ? COLLATE NOCASE`
-			dArgs = append(dArgs, "%"+project+"%")
+		if proj != "" {
+			dSQL += ` AND LOWER(TRIM(project)) = LOWER(?)`
+			dArgs = append(dArgs, proj)
 		}
 		dSQL += ` ORDER BY CASE WHEN kind = 'function' THEN 0 WHEN kind = 'endpoint' THEN 1 WHEN kind = 'type' THEN 2 ELSE 3 END LIMIT 4`
 		if drows, derr := s.db.Query(dSQL, dArgs...); derr == nil {
@@ -838,9 +1004,9 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 			WHERE nodes_fts MATCH ? AND %s
 		`, sp.kindCond)
 		args := []any{ftsQ}
-		if strings.TrimSpace(project) != "" {
-			qSQL += ` AND n.project LIKE ? COLLATE NOCASE`
-			args = append(args, "%"+project+"%")
+		if proj != "" {
+			qSQL += ` AND LOWER(TRIM(n.project)) = LOWER(?)`
+			args = append(args, proj)
 		}
 		qSQL += fmt.Sprintf(` ORDER BY bm25(nodes_fts) LIMIT %d`, sp.limit)
 
@@ -892,9 +1058,9 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 				  AND name LIKE '%' || ? || '%' COLLATE NOCASE
 			`
 			fArgs := []any{tok}
-			if strings.TrimSpace(project) != "" {
-				fSQL += ` AND project LIKE ? COLLATE NOCASE`
-				fArgs = append(fArgs, "%"+project+"%")
+			if proj != "" {
+				fSQL += ` AND LOWER(TRIM(project)) = LOWER(?)`
+				fArgs = append(fArgs, proj)
 			}
 			fSQL += ` ORDER BY CASE WHEN kind = 'function' THEN 0 WHEN kind = 'endpoint' THEN 1 WHEN kind = 'type' THEN 2 ELSE 3 END, LENGTH(name) ASC LIMIT 6`
 			if frows, ferr := s.db.Query(fSQL, fArgs...); ferr == nil {
@@ -949,7 +1115,7 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 					var rel string
 					var w float64
 					if orows.Scan(&nb.ID, &nb.Kind, &nb.Name, &nb.Title, &nb.Project, &nb.Path, &nb.LineStart, &nb.LineEnd, &nb.Summary, &nb.Body, &nb.Complexity, &nb.Layer, &nb.Status, &rel, &w) == nil {
-						if strings.TrimSpace(project) != "" && !strings.Contains(strings.ToLower(nb.Project), strings.ToLower(project)) {
+						if proj != "" && !sameProjectScope(nb.Project, proj) {
 							continue
 						}
 						synapseCount++
@@ -995,7 +1161,7 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 						var rel string
 						var w float64
 						if irows.Scan(&nb.ID, &nb.Kind, &nb.Name, &nb.Title, &nb.Project, &nb.Path, &nb.LineStart, &nb.LineEnd, &nb.Summary, &nb.Body, &nb.Complexity, &nb.Layer, &nb.Status, &rel, &w) == nil {
-							if strings.TrimSpace(project) != "" && !strings.Contains(strings.ToLower(nb.Project), strings.ToLower(project)) {
+							if proj != "" && !sameProjectScope(nb.Project, proj) {
 								continue
 							}
 							synapseCount++
@@ -1122,6 +1288,7 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 	}
 	pkt.EstimatedTokens = used
 	pkt.RawCorpusTokens = int(rawBytes / 4)
+	enforcePacketBudget(&pkt, budget)
 	if pkt.EstimatedTokens > 0 && pkt.RawCorpusTokens > pkt.EstimatedTokens {
 		pkt.CompressionRatio = float64(pkt.RawCorpusTokens) / float64(pkt.EstimatedTokens)
 	}
@@ -1158,8 +1325,8 @@ func (s *Store) BlastRadiusScoped(target, project string) (BlastReport, error) {
 	`
 	mArgs := []any{q, q, q}
 	if proj != "" {
-		mSQL += ` AND project LIKE ? COLLATE NOCASE`
-		mArgs = append(mArgs, "%"+proj+"%")
+		mSQL += ` AND LOWER(TRIM(project)) = LOWER(?)`
+		mArgs = append(mArgs, proj)
 	}
 	mSQL += ` ORDER BY CASE WHEN kind = 'function' THEN 0 WHEN kind = 'type' THEN 1 WHEN kind = 'endpoint' THEN 2 WHEN kind = 'table' THEN 3 ELSE 4 END LIMIT 12`
 
@@ -1189,8 +1356,8 @@ func (s *Store) BlastRadiusScoped(target, project string) (BlastReport, error) {
 		`
 		fArgs := []any{q, q}
 		if proj != "" {
-			fSQL += ` AND project LIKE ? COLLATE NOCASE`
-			fArgs = append(fArgs, "%"+proj+"%")
+			fSQL += ` AND LOWER(TRIM(project)) = LOWER(?)`
+			fArgs = append(fArgs, proj)
 		}
 		fSQL += ` ORDER BY CASE WHEN kind = 'file' THEN 1 ELSE 0 END, LENGTH(name) ASC LIMIT 8`
 		frows, ferr := s.db.Query(fSQL, fArgs...)
@@ -1244,8 +1411,8 @@ func (s *Store) BlastRadiusScoped(target, project string) (BlastReport, error) {
 		}
 		eArgs := []any{nm, targetID, targetID, fileFlag, nm}
 		if targetProj != "" {
-			eSQL += ` AND (n.project LIKE ? COLLATE NOCASE OR (n.kind = 'note' AND e.dst_id = ? AND ? != ''))`
-			eArgs = append(eArgs, "%"+targetProj+"%", targetID, targetID)
+			eSQL += ` AND (LOWER(TRIM(n.project)) = LOWER(?) OR (n.kind = 'note' AND e.dst_id = ? AND ? != ''))`
+			eArgs = append(eArgs, targetProj, targetID, targetID)
 		}
 		eSQL += ` LIMIT 50`
 

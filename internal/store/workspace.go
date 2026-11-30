@@ -283,9 +283,9 @@ func (s *Store) QuickSearch(vaultRoot, query, project string) (SearchResults, er
 		WHERE nodes_fts MATCH ? AND n.kind = 'note' AND n.id LIKE 'note:%'
 	`
 	args := []any{ftsQ}
-	if strings.TrimSpace(project) != "" {
-		noteSQL += ` AND n.project LIKE ? COLLATE NOCASE`
-		args = append(args, "%"+project+"%")
+	if p := strings.TrimSpace(project); p != "" {
+		noteSQL += ` AND LOWER(TRIM(n.project)) = LOWER(?)`
+		args = append(args, p)
 	}
 	noteSQL += ` ORDER BY bm25(nodes_fts) LIMIT 15`
 
@@ -314,9 +314,9 @@ func (s *Store) QuickSearch(vaultRoot, query, project string) (SearchResults, er
 		WHERE nodes_fts MATCH ? AND n.kind NOT IN ('note', 'concept')
 	`
 	cargs := []any{ftsQ}
-	if strings.TrimSpace(project) != "" {
-		codeSQL += ` AND n.project LIKE ? COLLATE NOCASE`
-		cargs = append(cargs, "%"+project+"%")
+	if p := strings.TrimSpace(project); p != "" {
+		codeSQL += ` AND LOWER(TRIM(n.project)) = LOWER(?)`
+		cargs = append(cargs, p)
 	}
 	codeSQL += ` ORDER BY bm25(nodes_fts) LIMIT 18`
 
@@ -339,8 +339,8 @@ func (s *Store) ListBlueprint(project string) ([]LayerRecord, []TourStep, error)
 
 	var lrows *sql.Rows
 	var err error
-	if strings.TrimSpace(project) != "" {
-		lrows, err = s.db.Query(`SELECT id, project, name, description, node_ids FROM layers WHERE project LIKE ? COLLATE NOCASE ORDER BY id ASC`, "%"+project+"%")
+	if p := strings.TrimSpace(project); p != "" {
+		lrows, err = s.db.Query(`SELECT id, project, name, description, node_ids FROM layers WHERE LOWER(TRIM(project)) = LOWER(?) ORDER BY id ASC`, p)
 	} else {
 		lrows, err = s.db.Query(`SELECT id, project, name, description, node_ids FROM layers ORDER BY project ASC, id ASC`)
 	}
@@ -357,8 +357,8 @@ func (s *Store) ListBlueprint(project string) ([]LayerRecord, []TourStep, error)
 	}
 
 	var trows *sql.Rows
-	if strings.TrimSpace(project) != "" {
-		trows, err = s.db.Query(`SELECT id, project, step_order, title, description, node_ids FROM tours WHERE project LIKE ? COLLATE NOCASE ORDER BY project ASC, step_order ASC`, "%"+project+"%")
+	if p := strings.TrimSpace(project); p != "" {
+		trows, err = s.db.Query(`SELECT id, project, step_order, title, description, node_ids FROM tours WHERE LOWER(TRIM(project)) = LOWER(?) ORDER BY project ASC, step_order ASC`, p)
 	} else {
 		trows, err = s.db.Query(`SELECT id, project, step_order, title, description, node_ids FROM tours ORDER BY project ASC, step_order ASC`)
 	}
@@ -689,7 +689,7 @@ func (s *Store) BuildUnifiedGraph(vaultRoot, project, focus string, kinds []stri
 		if projFilter == "" {
 			return true
 		}
-		return strings.EqualFold(p, projFilter) || strings.Contains(strings.ToLower(p), strings.ToLower(projFilter))
+		return strings.EqualFold(strings.TrimSpace(p), projFilter)
 	}
 
 	selected := map[string]GraphNode{}
