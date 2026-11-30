@@ -8,10 +8,11 @@ import (
 )
 
 type Config struct {
-	Vault       string   `json:"vault"`
-	VaultName   string   `json:"vault_name,omitempty"`
-	Repos       []string `json:"repos"`
-	TokenBudget int      `json:"token_budget"`
+	Vault          string            `json:"vault"`
+	VaultName      string            `json:"vault_name,omitempty"`
+	Repos          []string          `json:"repos"`
+	ProjectAliases map[string]string `json:"project_aliases,omitempty"`
+	TokenBudget    int               `json:"token_budget"`
 }
 
 func LoadConfig(workDir string) Config {
@@ -63,10 +64,11 @@ func InitWorkspace(rootDir, vaultDir string, repos []string) (string, error) {
 
 	existing := LoadConfig(absRoot)
 	cfg := Config{
-		Vault:       vaultDir,
-		VaultName:   existing.VaultName,
-		Repos:       repos,
-		TokenBudget: 1500,
+		Vault:          vaultDir,
+		VaultName:      existing.VaultName,
+		Repos:          repos,
+		ProjectAliases: existing.ProjectAliases,
+		TokenBudget:    1500,
 	}
 	cfgBytes, _ := json.MarshalIndent(cfg, "", "  ")
 	if err := os.WriteFile(filepath.Join(axDir, "config.json"), append(cfgBytes, '\n'), 0o644); err != nil {

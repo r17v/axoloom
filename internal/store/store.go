@@ -430,14 +430,17 @@ func defaultEdgeWeight(rel string) float64 {
 	}
 }
 
-// ResolveEdges links symbolic dst_name edges to concrete node IDs in O(N+E) time using in-memory hash maps + indexed batch updates.
+// ResolveEdges links symbolic dst_name edges to concrete node IDs in O(N+E) time using in-memory hash maps + indexed batch updates,
+// preferring same-project targets to prevent cross-repository symbol collisions.
 func (s *Store) ResolveEdges() error {
 	type cand struct {
 		id      string
 		kind    string
+		project string
 		pathLen int
 	}
 	byKey := map[string][]cand{}
+	nodeProj := map[string]string{}
 	addCand := func(k string, c cand) {
 		k = strings.ToLower(strings.TrimSpace(k))
 		if k == "" {
@@ -446,15 +449,16 @@ func (s *Store) ResolveEdges() error {
 		byKey[k] = append(byKey[k], c)
 	}
 
-	nrows, err := s.db.Query(`SELECT id, kind, name, title, LENGTH(path) FROM nodes`)
+	nrows, err := s.db.Query(`SELECT id, kind, name, title, project, LENGTH(path) FROM nodes`)
 	if err != nil {
 		return err
 	}
 	for nrows.Next() {
-		var id, kind, name, title string
+		var id, kind, name, title, proj string
 		var plen int
-		if nrows.Scan(&id, &kind, &name, &title, &plen) == nil {
-			c := cand{id: id, kind: kind, pathLen: plen}
+		if nrows.Scan(&id, &kind, &name, &title, &proj, &plen) == nil {
+			nodeProj[id] = proj
+			c := cand{id: id, kind: kind, project: proj, pathLen: plen}
 			addCand(name, c)
 			if !strings.EqualFold(title, name) {
 				addCand(title, c)
@@ -463,32 +467,34 @@ func (s *Store) ResolveEdges() error {
 	}
 	nrows.Close()
 
-	type unresolvedPair struct {
+	type unresolvedEdge struct {
+		rowID   int64
+		srcID   string
 		dstName string
 		rel     string
 	}
-	var pairs []unresolvedPair
-	erows, err := s.db.Query(`SELECT DISTINCT dst_name, rel FROM edges WHERE dst_id = ''`)
+	var pending []unresolvedEdge
+	erows, err := s.db.Query(`SELECT rowid, src_id, dst_name, rel FROM edges WHERE dst_id = ''`)
 	if err != nil {
 		return err
 	}
 	for erows.Next() {
-		var dn, rel string
-		if erows.Scan(&dn, &rel) == nil {
-			pairs = append(pairs, unresolvedPair{dstName: dn, rel: rel})
+		var u unresolvedEdge
+		if erows.Scan(&u.rowID, &u.srcID, &u.dstName, &u.rel) == nil {
+			pending = append(pending, u)
 		}
 	}
 	erows.Close()
-	if len(pairs) == 0 {
+	if len(pending) == 0 {
 		return nil
 	}
 
-	pickBest := func(list []cand, rel string) string {
+	pickBest := func(list []cand, rel, srcProject string) string {
 		bestID := ""
 		bestRank := 99
 		bestLen := 1 << 30
 		for _, c := range list {
-			rank := 2
+			rank := 4
 			switch {
 			case rel == "wikilink" && c.kind == "note":
 				rank = 0
@@ -499,7 +505,11 @@ func (s *Store) ResolveEdges() error {
 			case rel == "documents_code" && c.kind != "note" && c.kind != "concept":
 				rank = 0
 			case c.kind != "concept":
-				rank = 1
+				rank = 2
+			}
+			// Prefer same-project definitions for code/doc references
+			if srcProject != "" && !strings.EqualFold(c.project, srcProject) && rel != "wikilink" {
+				rank += 1
 			}
 			if rank < bestRank || (rank == bestRank && c.pathLen < bestLen) {
 				bestRank = rank
@@ -510,27 +520,46 @@ func (s *Store) ResolveEdges() error {
 		return bestID
 	}
 
+	// Resolve all edges purely in RAM (memoized by srcProject|rel|dstName) before acquiring a brief write tx
+	type edgeUpdate struct {
+		rowID  int64
+		dstID  string
+	}
+	cache := map[string]string{}
+	updates := make([]edgeUpdate, 0, len(pending)/2)
+	for _, u := range pending {
+		sp := nodeProj[u.srcID]
+		key := sp + "|" + u.rel + "|" + strings.ToLower(strings.TrimSpace(u.dstName))
+		targetID, ok := cache[key]
+		if !ok {
+			if cands := byKey[strings.ToLower(strings.TrimSpace(u.dstName))]; len(cands) > 0 {
+				targetID = pickBest(cands, u.rel, sp)
+			}
+			cache[key] = targetID
+		}
+		if targetID != "" {
+			updates = append(updates, edgeUpdate{rowID: u.rowID, dstID: targetID})
+		}
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	stmt, err := tx.Prepare(`UPDATE edges SET dst_id = ? WHERE dst_id = '' AND dst_name = ? COLLATE NOCASE AND rel = ?`)
+	stmt, err := tx.Prepare(`UPDATE edges SET dst_id = ? WHERE rowid = ?`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 
-	for _, p := range pairs {
-		cands := byKey[strings.ToLower(strings.TrimSpace(p.dstName))]
-		if len(cands) == 0 {
-			continue
-		}
-		if targetID := pickBest(cands, p.rel); targetID != "" {
-			if _, err := stmt.Exec(targetID, p.dstName, p.rel); err != nil {
-				return err
-			}
+	for _, upd := range updates {
+		if _, err := stmt.Exec(upd.dstID, upd.rowID); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()
@@ -858,12 +887,16 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 			conf = "INFERRED"
 		}
 		if n.Kind == "note" || n.Kind == "article" || n.Kind == "topic" {
-			summary := n.Summary
+			summary := truncateStr(n.Summary, 180)
 			if summary == "" && len(n.Body) > 0 {
-				summary = truncateStr(n.Body, 260)
+				summary = truncateStr(n.Body, 180)
 			}
 			backlinks := s.noteBacklinks(n.ID, n.Name)
-			cost := estimateTokens(n.Title + " " + n.Path + " " + summary)
+			if len(backlinks) > 3 {
+				backlinks = backlinks[:3]
+			}
+			// Account for serialized JSON field keys + backlinks + activated_ids overhead honestly
+			cost := 28 + estimateTokens(n.ID+" "+n.Title+" "+n.Path+" "+summary+" "+item.via+" "+strings.Join(backlinks, " "))
 			if used+cost > budget {
 				continue
 			}
@@ -885,8 +918,9 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 			pkt.ActivatedIDs = append(pkt.ActivatedIDs, n.ID)
 			used += cost
 		} else {
-			callers := s.symbolCallers(n.Name, n.ID, 4)
-			cost := estimateTokens(n.Name + " " + n.Path + " " + n.Summary + strings.Join(callers, " "))
+			callers := s.symbolCallers(n.Name, n.ID, 3)
+			summary := truncateStr(n.Summary, 140)
+			cost := 24 + estimateTokens(n.ID+" "+n.Name+" "+n.Path+" "+summary+" "+item.via+" "+strings.Join(callers, " "))
 			if used+cost > budget {
 				continue
 			}
@@ -901,7 +935,7 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 				Path:       n.Path,
 				LineStart:  n.LineStart,
 				LineEnd:    n.LineEnd,
-				Summary:    n.Summary,
+				Summary:    summary,
 				Complexity: n.Complexity,
 				Layer:      n.Layer,
 				Hop:        item.hop,
@@ -964,6 +998,27 @@ func (s *Store) BlastRadius(target string) (BlastReport, error) {
 		}
 	}
 	rows.Close()
+	// Fallback to case-insensitive substring symbol match when exact match finds nothing
+	if len(rep.MatchedNodes) == 0 && len(q) >= 3 {
+		frows, ferr := s.db.Query(`
+			SELECT id, kind, name, title, project, path, line_start, line_end, summary, complexity, layer
+			FROM nodes
+			WHERE kind != 'concept' AND (name LIKE '%' || ? || '%' COLLATE NOCASE OR title LIKE '%' || ? || '%' COLLATE NOCASE)
+			ORDER BY CASE WHEN kind = 'file' THEN 1 ELSE 0 END, LENGTH(name) ASC
+			LIMIT 8
+		`, q, q)
+		if ferr == nil {
+			for frows.Next() {
+				var n Node
+				if err := frows.Scan(&n.ID, &n.Kind, &n.Name, &n.Title, &n.Project, &n.Path, &n.LineStart, &n.LineEnd, &n.Summary, &n.Complexity, &n.Layer); err == nil {
+					rep.MatchedNodes = append(rep.MatchedNodes, n)
+					names = append(names, n.Name)
+					ids = append(ids, n.ID)
+				}
+			}
+			frows.Close()
+		}
+	}
 	if len(names) == 0 {
 		names = []string{filepath.Base(q), q}
 	}

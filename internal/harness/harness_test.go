@@ -86,3 +86,38 @@ func TestSyncGlobalHarnessesSupportsWindowsAppData(t *testing.T) {
 		t.Fatalf("expected axoloom server entry in Windows config, got: %s", string(raw))
 	}
 }
+
+func TestSyncWorkspacePreservesSymlinksAndDeduplicates(t *testing.T) {
+	tmp := t.TempDir()
+	agentsPath := filepath.Join(tmp, "AGENTS.md")
+	claudeLink := filepath.Join(tmp, "CLAUDE.md")
+	geminiLink := filepath.Join(tmp, "GEMINI.md")
+
+	if err := os.WriteFile(agentsPath, []byte("# Master Rules\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(agentsPath, claudeLink); err != nil {
+		t.Fatalf("symlink CLAUDE.md: %v", err)
+	}
+	if err := os.Symlink(agentsPath, geminiLink); err != nil {
+		t.Fatal(err)
+	}
+
+	dirs := []store.Directive{{Scope: "global", Category: "rule", Title: "Lean Rules", Body: "No duplicates."}}
+	if _, err := harness.SyncWorkspace(tmp, tmp, dirs, nil); err != nil {
+		t.Fatalf("SyncWorkspace error: %v", err)
+	}
+	for _, lp := range []string{claudeLink, geminiLink} {
+		fi, err := os.Lstat(lp)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("expected %s to remain a symlink after SyncWorkspace", lp)
+		}
+	}
+	raw, err := os.ReadFile(agentsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(raw), harness.BeginMarker) != 1 {
+		t.Fatalf("expected exactly 1 AXOLOOM block, got %d", strings.Count(string(raw), harness.BeginMarker))
+	}
+}

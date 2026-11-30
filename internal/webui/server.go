@@ -69,7 +69,7 @@ func (s *Server) StartAutoWatcher(interval time.Duration) {
 			s.mu.Lock()
 			_, _ = s.Store.PruneMissingFiles()
 			if s.Config.Vault != "" {
-				_, _ = indexer.IndexVault(s.Store, s.Config.Vault)
+				_, _ = s.indexVault()
 			}
 			for _, repo := range s.Config.Repos {
 				_, _ = indexer.IndexCodeRepo(s.Store, repo)
@@ -664,7 +664,7 @@ func (s *Server) handleMoveNote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.Store.DeleteFileIndex(srcAbs)
-	_, _ = indexer.IndexVault(s.Store, s.Config.Vault)
+	_, _ = s.indexVault()
 	_ = s.Store.ResolveEdges()
 	s.lastCrawledAt = time.Now().UTC()
 	s.mu.Unlock()
@@ -848,9 +848,16 @@ func (s *Server) writeAndReindexNote(targetPath, cleanRel, content string) error
 		_ = os.Remove(tmp)
 		return err
 	}
-	_, _ = indexer.IndexVault(s.Store, s.Config.Vault)
+	_, _ = s.indexVault()
 	s.lastCrawledAt = time.Now().UTC()
 	return s.Store.ResolveEdges()
+}
+
+func (s *Server) indexVault() (int, error) {
+	return indexer.IndexVaultWithOptions(s.Store, s.Config.Vault, indexer.VaultIndexOptions{
+		Repos:          s.Config.Repos,
+		ProjectAliases: s.Config.ProjectAliases,
+	})
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
@@ -926,7 +933,7 @@ func (s *Server) handleReindex(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.Store.PruneMissingFiles()
 	vUpdated := 0
 	if s.Config.Vault != "" {
-		vUpdated, _ = indexer.IndexVault(s.Store, s.Config.Vault)
+		vUpdated, _ = s.indexVault()
 	}
 	cUpdated := 0
 	for _, repo := range s.Config.Repos {

@@ -20,13 +20,19 @@ import (
 )
 
 type Server struct {
-	Store         *store.Store
-	WorkDir       string
-	Vault         string
-	Repos         []string
-	TokenBudget   int
-	mu            sync.Mutex
-	lastIndexedAt time.Time
+	Store          *store.Store
+	WorkDir        string
+	Vault          string
+	Repos          []string
+	ProjectAliases map[string]string
+	TokenBudget    int
+	mu             sync.Mutex
+	lastIndexedAt  time.Time
+}
+
+func marshalCompact(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
 }
 
 type rpcRequest struct {
@@ -93,7 +99,7 @@ func (s *Server) handleRequest(req rpcRequest) rpcResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    "axoloom",
-					"version": "0.5.0",
+					"version": "0.6.0",
 				},
 			},
 		}
@@ -237,6 +243,13 @@ func (s *Server) repoRoots() []string {
 	return nil
 }
 
+func (s *Server) vaultOpts() indexer.VaultIndexOptions {
+	return indexer.VaultIndexOptions{
+		Repos:          s.repoRoots(),
+		ProjectAliases: s.ProjectAliases,
+	}
+}
+
 // ensureFreshIndex performs a bounded incremental SHA-256 sync when at least minAge has elapsed
 // so long-lived stdio MCP sessions always reflect newly edited source files and notes.
 func (s *Server) ensureFreshIndex(minAge time.Duration) {
@@ -248,14 +261,14 @@ func (s *Server) ensureFreshIndex(minAge time.Duration) {
 	_, _ = s.Store.PruneMissingFiles()
 	changed := 0
 	if v := s.vaultRoot(); v != "" {
-		n, _ := indexer.IndexVault(s.Store, v)
+		n, _ := indexer.IndexVaultWithOptions(s.Store, v, s.vaultOpts())
 		changed += n
 	}
 	for _, r := range s.repoRoots() {
 		n, _ := indexer.IndexCodeRepo(s.Store, r)
 		changed += n
 	}
-	if changed > 0 || s.lastIndexedAt.IsZero() {
+	if changed > 0 {
 		_ = s.Store.ResolveEdges()
 		indexer.SynthesizeAllBlueprints(s.Store, s.repoRoots())
 	}
@@ -283,50 +296,108 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 
 	switch name {
 	case "axoloom_session_boot":
-		s.ensureFreshIndex(3 * time.Second)
+		s.ensureFreshIndex(30 * time.Second)
 		proj := strArg("project")
 		query := strArg("query")
+		projLower := strings.ToLower(strings.TrimSpace(proj))
 		dirs, _ := s.Store.ListDirectives(proj)
-		guards, _ := s.Store.ListGuardrails(proj, 10)
+		guardLimit := 6
+		if projLower == "" {
+			guardLimit = 4
+		}
+		guards, _ := s.Store.ListGuardrails(proj, guardLimit)
+		if projLower == "" {
+			for i := range guards {
+				if len(guards[i].Body) > 220 {
+					guards[i].Body = guards[i].Body[:220] + "..."
+				}
+			}
+		}
 		handoffs := handoff.ReadLatestCheckpoints(s.WorkDir, s.vaultRoot())
 		for i := range handoffs {
-			if len(handoffs[i].Latest) > 240 {
-				handoffs[i].Latest = handoffs[i].Latest[:240] + "..."
+			if len(handoffs[i].Latest) > 200 {
+				handoffs[i].Latest = handoffs[i].Latest[:200] + "..."
 			}
 		}
 		drift, _ := s.Store.ComputeDriftReport(s.repoRoots(), proj)
 		board := s.Store.ProjectStatusDigest(proj)
+		if len(board) > 8 {
+			board = board[:8]
+		}
 
+		// Only report dirty repos (or the active locked project repo) to keep boot token-lean
 		allGit := gitops.InspectAll(s.vaultRoot(), s.repoRoots())
-		filteredGit := make([]gitops.RepoState, 0, len(allGit))
-		projLower := strings.ToLower(strings.TrimSpace(proj))
+		filteredGit := make([]gitops.RepoState, 0, 4)
 		for _, gs := range allGit {
-			if projLower == "" || gs.Kind == "vault" || strings.Contains(strings.ToLower(gs.Name), projLower) {
+			isMatch := projLower != "" && strings.Contains(strings.ToLower(gs.Name), projLower)
+			isDirty := !gs.Clean || len(gs.Changes) > 0 || gs.Ahead > 0 || gs.Behind > 0
+			if isMatch || (projLower == "" && isDirty) || (projLower != "" && gs.Kind == "vault" && isDirty) {
+				if len(gs.Changes) > 6 {
+					gs.Changes = gs.Changes[:6]
+				}
 				filteredGit = append(filteredGit, gs)
 			}
 		}
 
+		dirtyFiles := drift.DirtyFiles
+		dirtyTotal := len(dirtyFiles)
+		if len(dirtyFiles) > 10 {
+			dirtyFiles = dirtyFiles[:10]
+		}
+		brokenDocs := drift.BrokenSynapses
+		if len(brokenDocs) > 8 {
+			brokenDocs = brokenDocs[:8]
+		}
+
+		// When unscoped, send compact directive index (full bodies live in AGENTS.md); when scoped, send full bodies
+		var dirPayload any = dirs
+		if projLower == "" && len(dirs) > 0 {
+			type compactDir struct {
+				ID       int64  `json:"id"`
+				Scope    string `json:"scope"`
+				Category string `json:"category"`
+				Title    string `json:"title"`
+			}
+			cd := make([]compactDir, 0, len(dirs))
+			for _, d := range dirs {
+				cd = append(cd, compactDir{ID: d.ID, Scope: d.Scope, Category: d.Category, Title: d.Title})
+			}
+			dirPayload = cd
+		}
+
 		payload := map[string]any{
 			"project":       proj,
-			"directives":    dirs,
+			"directives":    dirPayload,
 			"guardrails":    guards,
 			"project_board": board,
 			"git_repos":     filteredGit,
 			"handoffs":      handoffs,
-			"dirty_files":   drift.DirtyFiles,
-			"broken_docs":   drift.BrokenSynapses,
+			"dirty_files":   dirtyFiles,
+			"broken_docs":   brokenDocs,
+		}
+		if dirtyTotal > len(dirtyFiles) {
+			payload["dirty_total"] = dirtyTotal
 		}
 		if projLower == "" {
 			projects, _ := s.Store.ProjectSummaries()
+			if len(projects) > 16 {
+				projects = projects[:16]
+			}
 			payload["project_index"] = projects
 		}
 		if strings.TrimSpace(query) != "" {
-			if pkt, err := s.Store.BuildContextPacket(query, proj, s.TokenBudget); err == nil {
+			bootBudget := s.TokenBudget
+			if bootBudget > 1000 {
+				bootBudget = 1000
+			}
+			if pkt, err := s.Store.BuildContextPacket(query, proj, bootBudget); err == nil {
+				// Avoid duplicating directives & guardrails already emitted at top level
+				pkt.Directives = nil
+				pkt.Guardrails = nil
 				payload["context_packet"] = pkt
 			}
 		}
-		out, _ := json.MarshalIndent(payload, "", "  ")
-		return string(out), false
+		return marshalCompact(payload), false
 
 	case "axoloom_remember":
 		title := strArg("title")
@@ -340,24 +411,22 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return err.Error(), true
 		}
-		out, _ := json.MarshalIndent(map[string]any{
+		return marshalCompact(map[string]any{
 			"ok":        true,
 			"directive": d,
-		}, "", "  ")
-		return string(out), false
+		}), false
 
 	case "axoloom_drift_radar":
-		s.ensureFreshIndex(3 * time.Second)
+		s.ensureFreshIndex(15 * time.Second)
 		proj := strArg("project")
 		rep, err := s.Store.ComputeDriftReport(s.repoRoots(), proj)
 		if err != nil {
 			return err.Error(), true
 		}
-		out, _ := json.MarshalIndent(rep, "", "  ")
-		return string(out), false
+		return marshalCompact(rep), false
 
 	case "axoloom_context":
-		s.ensureFreshIndex(3 * time.Second)
+		s.ensureFreshIndex(30 * time.Second)
 		query := strArg("query")
 		if query == "" {
 			return "query is required", true
@@ -368,11 +437,10 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return err.Error(), true
 		}
-		out, _ := json.MarshalIndent(pkt, "", "  ")
-		return string(out), false
+		return marshalCompact(pkt), false
 
 	case "axoloom_blast_radius":
-		s.ensureFreshIndex(3 * time.Second)
+		s.ensureFreshIndex(30 * time.Second)
 		target := strArg("target")
 		if target == "" {
 			return "target is required", true
@@ -381,8 +449,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return err.Error(), true
 		}
-		out, _ := json.MarshalIndent(rep, "", "  ")
-		return string(out), false
+		return marshalCompact(rep), false
 
 	case "axoloom_handoff_write":
 		dev := strArg("device")
@@ -415,8 +482,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return err.Error(), true
 		}
-		out, _ := json.MarshalIndent(rep, "", "  ")
-		return string(out), false
+		return marshalCompact(rep), false
 
 	case "axoloom_trace_path":
 		from := strArg("from")
@@ -428,24 +494,29 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return err.Error(), true
 		}
-		out, _ := json.MarshalIndent(pr, "", "  ")
-		return string(out), false
+		return marshalCompact(pr), false
 
 	case "axoloom_architecture_map":
+		s.ensureFreshIndex(30 * time.Second)
 		proj := strArg("project")
 		layers, tours, err := s.Store.ListBlueprint(proj)
 		if err != nil {
 			return err.Error(), true
 		}
-		out, _ := json.MarshalIndent(map[string]any{
+		resp := map[string]any{
 			"project": proj,
 			"layers":  layers,
 			"tours":   tours,
-		}, "", "  ")
-		return string(out), false
+		}
+		if strings.TrimSpace(proj) != "" {
+			if onboard, oerr := s.Store.BuildProjectOnboarding(proj); oerr == nil {
+				resp["onboarding"] = onboard
+			}
+		}
+		return marshalCompact(resp), false
 
 	case "axoloom_diff_impact":
-		s.ensureFreshIndex(2 * time.Second)
+		s.ensureFreshIndex(10 * time.Second)
 		proj := strings.ToLower(strings.TrimSpace(strArg("project")))
 		states := gitops.InspectAll(s.vaultRoot(), s.repoRoots())
 		type fileImpactEntry struct {
@@ -488,12 +559,11 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 				}
 			}
 		}
-		out, _ := json.MarshalIndent(map[string]any{
+		return marshalCompact(map[string]any{
 			"project":       proj,
 			"changed_count": len(impacts),
 			"impacts":       impacts,
-		}, "", "  ")
-		return string(out), false
+		}), false
 
 	case "axoloom_update_spec_status":
 		sel := strings.TrimSpace(strArg("note"))
@@ -517,14 +587,13 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if err := os.WriteFile(det.Path, []byte(updated), 0o644); err != nil {
 			return err.Error(), true
 		}
-		_, _ = indexer.IndexVault(s.Store, s.vaultRoot())
+		_, _ = indexer.IndexVaultWithOptions(s.Store, s.vaultRoot(), s.vaultOpts())
 		_ = s.Store.ResolveEdges()
-		out, _ := json.MarshalIndent(map[string]any{
+		return marshalCompact(map[string]any{
 			"ok":       true,
 			"rel_path": det.RelPath,
 			"status":   newStatus,
-		}, "", "  ")
-		return string(out), false
+		}), false
 
 	case "axoloom_upsert_note":
 		rel := strings.TrimSpace(strArg("rel_path"))
@@ -553,16 +622,15 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 			return err.Error(), true
 		}
-		_, _ = indexer.IndexVault(s.Store, s.vaultRoot())
+		_, _ = indexer.IndexVaultWithOptions(s.Store, s.vaultRoot(), s.vaultOpts())
 		_ = s.Store.ResolveEdges()
-		out, _ := json.MarshalIndent(map[string]any{
+		return marshalCompact(map[string]any{
 			"ok":       true,
 			"rel_path": filepath.ToSlash(clean),
-		}, "", "  ")
-		return string(out), false
+		}), false
 
 	case "axoloom_read_note":
-		s.ensureFreshIndex(3 * time.Second)
+		s.ensureFreshIndex(30 * time.Second)
 		sel := strings.TrimSpace(strArg("note"))
 		if sel == "" {
 			return "note title, ID, or relative path is required", true
@@ -588,11 +656,10 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if maxChars > 0 && len(det.Content) > maxChars {
 			det.Content = det.Content[:maxChars] + "\n... [truncated; pass higher max_chars to read remainder]"
 		}
-		out, _ := json.MarshalIndent(det, "", "  ")
-		return string(out), false
+		return marshalCompact(det), false
 
 	case "axoloom_read_symbol":
-		s.ensureFreshIndex(2 * time.Second)
+		s.ensureFreshIndex(30 * time.Second)
 		sym := strings.TrimSpace(strArg("symbol"))
 		if sym == "" {
 			return "symbol name or file:line target is required", true
@@ -653,7 +720,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if len(callers) > 10 {
 			callers = callers[:10]
 		}
-		out, _ := json.MarshalIndent(map[string]any{
+		return marshalCompact(map[string]any{
 			"symbol":        chosen.Name,
 			"kind":          chosen.Kind,
 			"project":       chosen.Project,
@@ -666,8 +733,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 			"callers":       callers,
 			"related_tests": br.RelatedTests,
 			"linked_notes":  br.LinkedNotes,
-		}, "", "  ")
-		return string(out), false
+		}), false
 
 	default:
 		return "unknown tool: " + name, true

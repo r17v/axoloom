@@ -1,5 +1,6 @@
 # Axoloom local index & runtime artifacts
 .axoloom/
+.axoproof/
 /axoloom
 /axoloom-*
 /dist/

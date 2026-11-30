@@ -126,6 +126,8 @@ func TestCaptureOrderCharge(t *testing.T) {
 		`{"jsonrpc":"2.0","id":11,"method":"resources/read","params":{"uri":"axoloom://guardrails"}}`,
 		`{"jsonrpc":"2.0","id":12,"method":"prompts/list"}`,
 		`{"jsonrpc":"2.0","id":13,"method":"prompts/get","params":{"name":"axoloom-boot","arguments":{"project":"billing-service","task":"refund capture"}}}`,
+		`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"axoloom_architecture_map","arguments":{"project":"billing-service"}}}`,
+		`{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"axoloom_blast_radius","arguments":{"target":"OrderCharge"}}}`,
 	}
 
 	var outBuf bytes.Buffer
@@ -135,8 +137,8 @@ func TestCaptureOrderCharge(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(outBuf.String()), "\n")
-	if len(lines) != 13 {
-		t.Fatalf("expected 13 JSON-RPC responses (notification skipped), got %d:\n%s", len(lines), outBuf.String())
+	if len(lines) != 15 {
+		t.Fatalf("expected 15 JSON-RPC responses (notification skipped), got %d:\n%s", len(lines), outBuf.String())
 	}
 
 	// Verify context packet (response #3, index 2) contains guardrail, note, AND woven AST symbol CaptureOrderCharge
@@ -186,5 +188,24 @@ func TestCaptureOrderCharge(t *testing.T) {
 	}
 	if ctxResp.Result.IsError || !strings.Contains(ctxResp.Result.Content[0].Text, "Handles idempotent order charges") {
 		t.Fatalf("expected axoloom_read_note to return full Markdown content, got: %s", ctxResp.Result.Content[0].Text)
+	}
+
+	// Verify axoloom_architecture_map (response #14, index 13) includes onboarding tech_stack & sql_tables
+	if err := json.Unmarshal([]byte(lines[13]), &ctxResp); err != nil {
+		t.Fatal(err)
+	}
+	archText := ctxResp.Result.Content[0].Text
+	for _, want := range []string{`"onboarding"`, `"tech_stack"`, `".go"`, `"ledger_entries"`} {
+		if !strings.Contains(archText, want) {
+			t.Fatalf("expected axoloom_architecture_map to include %s, got: %s", want, archText)
+		}
+	}
+
+	// Verify fuzzy axoloom_blast_radius (response #15, index 14) resolves CaptureOrderCharge from partial "OrderCharge"
+	if err := json.Unmarshal([]byte(lines[14]), &ctxResp); err != nil {
+		t.Fatal(err)
+	}
+	if ctxResp.Result.IsError || !strings.Contains(ctxResp.Result.Content[0].Text, "CaptureOrderCharge") {
+		t.Fatalf("expected fuzzy axoloom_blast_radius to match CaptureOrderCharge, got: %s", ctxResp.Result.Content[0].Text)
 	}
 }

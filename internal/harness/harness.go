@@ -284,12 +284,22 @@ func SyncWorkspace(workDir, targetDir string, directives []store.Directive, proj
 
 	block := CompileBootstrapBlock(absWork, directives, projects)
 	var updated []string
+	seenResolved := map[string]bool{}
 
 	for _, mdName := range []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md"} {
 		full := filepath.Join(absTarget, mdName)
+		resolved := full
+		if evalPath, err := filepath.EvalSymlinks(full); err == nil {
+			resolved = evalPath
+		}
+		if seenResolved[resolved] {
+			updated = append(updated, full)
+			continue
+		}
 		if err := upsertFencedBlock(full, block); err != nil {
 			return SyncReport{}, err
 		}
+		seenResolved[resolved] = true
 		updated = append(updated, full)
 	}
 

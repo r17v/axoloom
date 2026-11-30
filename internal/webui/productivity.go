@@ -15,7 +15,6 @@ import (
 
 	"github.com/r17v/axoloom/internal/canvas"
 	"github.com/r17v/axoloom/internal/gitops"
-	"github.com/r17v/axoloom/internal/indexer"
 	"github.com/r17v/axoloom/internal/store"
 	"github.com/r17v/axoloom/internal/templates"
 )
@@ -323,7 +322,7 @@ func (s *Server) handleGitCommitVault(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	out, err := gitops.CommitVaultDocs(s.Config.Vault, req.Message)
 	if err == nil {
-		_, _ = indexer.IndexVault(s.Store, s.Config.Vault)
+		_, _ = s.indexVault()
 		_ = s.Store.ResolveEdges()
 		s.lastCrawledAt = time.Now().UTC()
 	}
@@ -357,7 +356,7 @@ func (s *Server) handleGitPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	_, _ = indexer.IndexVault(s.Store, s.Config.Vault)
+	_, _ = s.indexVault()
 	_ = s.Store.ResolveEdges()
 	s.lastCrawledAt = time.Now().UTC()
 	s.mu.Unlock()

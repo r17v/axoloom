@@ -977,3 +977,143 @@ func (s *Store) FindNeuralPath(vaultRoot, fromQuery, toQuery string) (PathResult
 	res.Hops = len(res.Edges)
 	return res, nil
 }
+
+type DomainModule struct {
+	Module    string `json:"module"`
+	Files     int    `json:"files"`
+	Symbols   int    `json:"symbols"`
+	Endpoints int    `json:"endpoints,omitempty"`
+}
+
+type ProjectOnboardingDigest struct {
+	Project     string         `json:"project"`
+	TechStack   map[string]int `json:"tech_stack,omitempty"`
+	Domains     []DomainModule `json:"domain_modules,omitempty"`
+	Tables      []string       `json:"sql_tables,omitempty"`
+	KeySpecs    []string       `json:"vault_specs,omitempty"`
+	Guardrails  []Guardrail    `json:"guardrails,omitempty"`
+	FileCount   int            `json:"file_count"`
+	SymbolCount int            `json:"symbol_count"`
+}
+
+// BuildProjectOnboarding synthesizes a compact, deterministic onboarding & domain-module digest
+// for a single project (tech stack, domain directories, SQL tables, vault specs, and guardrails).
+func (s *Store) BuildProjectOnboarding(project string) (ProjectOnboardingDigest, error) {
+	p := strings.TrimSpace(project)
+	out := ProjectOnboardingDigest{
+		Project:   p,
+		TechStack: map[string]int{},
+	}
+	if p == "" {
+		return out, nil
+	}
+
+	rows, err := s.db.Query(`
+		SELECT kind, name, title, path
+		FROM nodes
+		WHERE project = ? COLLATE NOCASE AND kind != 'concept'
+	`, p)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+
+	domainMap := map[string]*DomainModule{}
+	tableSeen := map[string]bool{}
+	specSeen := map[string]bool{}
+
+	for rows.Next() {
+		var kind, name, title, path string
+		if rows.Scan(&kind, &name, &title, &path) != nil {
+			continue
+		}
+		switch kind {
+		case "note":
+			if !specSeen[title] && len(out.KeySpecs) < 12 {
+				specSeen[title] = true
+				out.KeySpecs = append(out.KeySpecs, title)
+			}
+		case "table":
+			if !tableSeen[name] && len(out.Tables) < 24 {
+				tableSeen[name] = true
+				out.Tables = append(out.Tables, name)
+			}
+		case "file":
+			out.FileCount++
+			ext := strings.ToLower(filepath.Ext(path))
+			if ext != "" {
+				out.TechStack[ext]++
+			}
+			mod := inferDomainModule(title)
+			dm, ok := domainMap[mod]
+			if !ok {
+				dm = &DomainModule{Module: mod}
+				domainMap[mod] = dm
+			}
+			dm.Files++
+		case "endpoint":
+			out.SymbolCount++
+			mod := inferDomainModule(extractRelModulePath(path, p))
+			dm, ok := domainMap[mod]
+			if !ok {
+				dm = &DomainModule{Module: mod}
+				domainMap[mod] = dm
+			}
+			dm.Endpoints++
+		default:
+			out.SymbolCount++
+			mod := inferDomainModule(extractRelModulePath(path, p))
+			dm, ok := domainMap[mod]
+			if !ok {
+				dm = &DomainModule{Module: mod}
+				domainMap[mod] = dm
+			}
+			dm.Symbols++
+		}
+	}
+
+	sort.Strings(out.Tables)
+	domains := make([]DomainModule, 0, len(domainMap))
+	for _, dm := range domainMap {
+		if dm.Files == 0 && dm.Symbols == 0 && dm.Endpoints == 0 {
+			continue
+		}
+		domains = append(domains, *dm)
+	}
+	sort.Slice(domains, func(i, j int) bool {
+		si := domains[i].Files*3 + domains[i].Symbols + domains[i].Endpoints*4
+		sj := domains[j].Files*3 + domains[j].Symbols + domains[j].Endpoints*4
+		if si != sj {
+			return si > sj
+		}
+		return domains[i].Module < domains[j].Module
+	})
+	if len(domains) > 12 {
+		domains = domains[:12]
+	}
+	out.Domains = domains
+	out.Guardrails, _ = s.ListGuardrails(p, 6)
+	return out, nil
+}
+
+func extractRelModulePath(absPath, project string) string {
+	slash := filepath.ToSlash(absPath)
+	needle := "/" + project + "/"
+	if idx := strings.LastIndex(strings.ToLower(slash), strings.ToLower(needle)); idx >= 0 {
+		return slash[idx+len(needle):]
+	}
+	return filepath.Base(absPath)
+}
+
+func inferDomainModule(relSlash string) string {
+	parts := strings.Split(strings.TrimLeft(filepath.ToSlash(relSlash), "/"), "/")
+	if len(parts) <= 1 {
+		return "root"
+	}
+	// Group one level deeper under generic containers (src/, internal/, api/, web/, lib/, app/)
+	first := strings.ToLower(parts[0])
+	if (first == "src" || first == "internal" || first == "api" || first == "web" || first == "lib" || first == "app" || first == "backend" || first == "frontend") && len(parts) >= 3 {
+		return parts[0] + "/" + parts[1]
+	}
+	return parts[0]
+}

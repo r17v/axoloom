@@ -23,7 +23,7 @@ import (
 	"github.com/r17v/axoloom/internal/webui"
 )
 
-const version = "0.5.0"
+const version = "0.6.0"
 
 type multiFlag []string
 
@@ -161,7 +161,10 @@ func runIndexing(dir, vaultOverride string, reposOverride []string) error {
 
 	vaultChanged := 0
 	if cfg.Vault != "" {
-		if n, err := indexer.IndexVault(st, cfg.Vault); err == nil {
+		if n, err := indexer.IndexVaultWithOptions(st, cfg.Vault, indexer.VaultIndexOptions{
+			Repos:          cfg.Repos,
+			ProjectAliases: cfg.ProjectAliases,
+		}); err == nil {
 			vaultChanged = n
 		}
 	}
@@ -407,7 +410,10 @@ func cmdServe(args []string) error {
 
 	t0 := time.Now()
 	if cfg.Vault != "" {
-		_, _ = indexer.IndexVault(st, cfg.Vault)
+		_, _ = indexer.IndexVaultWithOptions(st, cfg.Vault, indexer.VaultIndexOptions{
+			Repos:          cfg.Repos,
+			ProjectAliases: cfg.ProjectAliases,
+		})
 	}
 	for _, r := range cfg.Repos {
 		_, _ = indexer.IndexCodeRepo(st, r)
@@ -456,22 +462,29 @@ func cmdMCP(args []string) error {
 	}
 	defer st.Close()
 
-	// Ensure index is fresh before serving MCP requests
-	if cfg.Vault != "" {
-		_, _ = indexer.IndexVault(st, cfg.Vault)
+	// Only run blocking initial index on a brand-new empty DB; otherwise serve MCP immediately
+	// and let bounded incremental ensureFreshIndex handle edits without startup lock contention.
+	if stStats, serr := st.Stats(); serr == nil && stStats.Files == 0 {
+		if cfg.Vault != "" {
+			_, _ = indexer.IndexVaultWithOptions(st, cfg.Vault, indexer.VaultIndexOptions{
+				Repos:          cfg.Repos,
+				ProjectAliases: cfg.ProjectAliases,
+			})
+		}
+		for _, r := range cfg.Repos {
+			_, _ = indexer.IndexCodeRepo(st, r)
+		}
+		_ = st.ResolveEdges()
+		indexer.SynthesizeAllBlueprints(st, cfg.Repos)
 	}
-	for _, r := range cfg.Repos {
-		_, _ = indexer.IndexCodeRepo(st, r)
-	}
-	_ = st.ResolveEdges()
-	indexer.SynthesizeAllBlueprints(st, cfg.Repos)
 
 	srv := &mcp.Server{
-		Store:       st,
-		WorkDir:     *dir,
-		Vault:       cfg.Vault,
-		Repos:       cfg.Repos,
-		TokenBudget: cfg.TokenBudget,
+		Store:          st,
+		WorkDir:        *dir,
+		Vault:          cfg.Vault,
+		Repos:          cfg.Repos,
+		ProjectAliases: cfg.ProjectAliases,
+		TokenBudget:    cfg.TokenBudget,
 	}
 	return srv.ServeStdio(os.Stdin, os.Stdout)
 }
@@ -762,7 +775,10 @@ func cmdClip(args []string) error {
 	st, err := store.Open(defaultDBPath(*dir))
 	if err == nil {
 		defer st.Close()
-		_, _ = indexer.IndexVault(st, cfg.Vault)
+		_, _ = indexer.IndexVaultWithOptions(st, cfg.Vault, indexer.VaultIndexOptions{
+			Repos:          cfg.Repos,
+			ProjectAliases: cfg.ProjectAliases,
+		})
 		_ = st.ResolveEdges()
 	}
 	fmt.Printf("Clipped %q -> %s\n", res.Title, destFile)

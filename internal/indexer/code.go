@@ -32,6 +32,13 @@ var (
 	apiRouteDefRe   = regexp.MustCompile(`(?:HandleFunc|Get|Post|Put|Delete|Patch|get|post|put|delete|patch)\(\s*["'` + "`" + `](?:(?:GET|POST|PUT|DELETE|PATCH)\s+)?(/[A-Za-z0-9_./:{}-]{2,})["'` + "`" + `]`)
 	apiClientRe     = regexp.MustCompile(`(?:fetch|apiJSON|axios\.(?:get|post|put|delete|patch))\(\s*["'` + "`" + `](/[A-Za-z0-9_./-]{2,})`)
 	callExprRe      = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]{2,})\s*\(`)
+	jsxComponentRe  = regexp.MustCompile(`<([A-Z][A-Za-z0-9_]{2,})(?:[\s/>])`)
+	phpSymbolRe     = regexp.MustCompile(`^(?:(?:final|abstract|readonly)\s+)?(?:(class|interface|trait|enum)\s+([A-Za-z_][A-Za-z0-9_]*)|(?:(?:public|protected|private|static|final)\s+)*function\s+&?\s*([A-Za-z_][A-Za-z0-9_]*)\s*\()`)
+	rustSymbolRe    = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:(struct|enum|trait|type|mod)\s+([A-Za-z_][A-Za-z0-9_]*)|fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\())`)
+	swiftSymbolRe   = regexp.MustCompile(`^(?:(?:public|private|fileprivate|internal|open|final|indirect|override|static|class|mutating)\s+)*(?:(class|struct|enum|protocol|actor|extension)\s+([A-Za-z_][A-Za-z0-9_]*)|func\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\())`)
+	jvmSymbolRe     = regexp.MustCompile(`^(?:(?:public|private|protected|internal|abstract|final|open|sealed|data|static|suspend|override|inline)\s+)*(?:(class|interface|enum|object|record)\s+([A-Za-z_][A-Za-z0-9_]*)|fun\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\())`)
+	rubySymbolRe    = regexp.MustCompile(`^(?:(class|module)\s+([A-Z][A-Za-z0-9_:]*)|def\s+(?:self\.)?([A-Za-z_][A-Za-z0-9_!?]*))`)
+	genericImportRe = regexp.MustCompile(`^(?:import|use|require|require_once|include|include_once)\s+["']?([A-Za-z0-9_./\\:@-]+)["']?`)
 )
 
 var sqlStopwords = map[string]bool{
@@ -76,7 +83,7 @@ func IndexCodeRepo(st *store.Store, repoRoot string) (int, error) {
 
 		ext := strings.ToLower(filepath.Ext(d.Name()))
 		switch ext {
-		case ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".dart", ".sql", ".prisma":
+		case ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".astro", ".vue", ".svelte", ".py", ".dart", ".sql", ".prisma", ".php", ".rs", ".swift", ".kt", ".java", ".rb":
 		default:
 			return nil
 		}
@@ -89,7 +96,7 @@ func IndexCodeRepo(st *store.Store, repoRoot string) (int, error) {
 		if err != nil {
 			return nil
 		}
-		sum := sha256Hex(raw) + ":v2"
+		sum := sha256Hex(raw) + ":v3"
 		if prev, ok := st.FileHash(path); ok && prev == sum {
 			return nil
 		}
@@ -355,17 +362,90 @@ func parseDeepLightweight(project, absPath, relSlash, ext, content string) ([]st
 	prismaModelIdx := -1
 	prismaModelName := ""
 
+	isComponentFile := ext == ".astro" || ext == ".vue" || ext == ".svelte"
+	inAstroFrontmatter := false
+	astroFrontmatterClosed := false
+	inScriptBlock := false
+
+	// File-based routing detection for Astro / Next.js / SvelteKit / Nuxt pages & API routes
+	if pageRoute := inferFileBasedRoute(relSlash, ext); pageRoute != "" {
+		epID := fmt.Sprintf("endpoint:%s:%s", project, pageRoute)
+		seenEndpoints[epID] = true
+		nodes = append(nodes, store.Node{
+			ID:        epID,
+			Kind:      "endpoint",
+			Name:      pageRoute,
+			Title:     "ROUTE " + pageRoute,
+			Project:   project,
+			Path:      absPath,
+			LineStart: 1,
+			LineEnd:   len(lines),
+			Summary:   fmt.Sprintf("File-based route %s served by %s", pageRoute, relSlash),
+		})
+		edges = append(edges, store.Edge{
+			SrcID:   fileID,
+			DstName: pageRoute,
+			DstID:   epID,
+			Rel:     "provides_endpoint",
+			Path:    absPath,
+			Line:    1,
+			Weight:  0.90,
+		})
+	}
+	if isComponentFile {
+		compName := strings.TrimSuffix(filepath.Base(absPath), ext)
+		if len(compName) >= 2 && compName[0] >= 'A' && compName[0] <= 'Z' {
+			symID := fmt.Sprintf("type:%s:%s:%s:1", project, relSlash, compName)
+			nodes = append(nodes, store.Node{
+				ID:        symID,
+				Kind:      "type",
+				Name:      compName,
+				Title:     "component " + compName,
+				Project:   project,
+				Path:      absPath,
+				LineStart: 1,
+				LineEnd:   len(lines),
+				Summary:   fmt.Sprintf("UI component %s (%s) in %s", compName, ext, relSlash),
+			})
+			currentScopeID = symID
+		}
+	}
+
 	for idx, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "//") || strings.HasPrefix(line, "--") || (strings.HasPrefix(line, "#") && ext == ".py") {
+		if line == "" || strings.HasPrefix(line, "//") || (strings.HasPrefix(line, "--") && ext == ".sql") || (strings.HasPrefix(line, "#") && (ext == ".py" || ext == ".rb")) {
 			continue
 		}
-		indentCols := leadingIndentWidth(rawLine)
-		isTopLevel := indentCols == 0 && braceDepth == 0
 		ln := idx + 1
 
-		switch ext {
-		case ".ts", ".tsx", ".js", ".jsx", ".mjs":
+		// Track Astro frontmatter (`---`) and Vue/Svelte/Astro `<script>` blocks
+		if ext == ".astro" && !astroFrontmatterClosed && line == "---" {
+			if !inAstroFrontmatter && idx < 5 {
+				inAstroFrontmatter = true
+				continue
+			} else if inAstroFrontmatter {
+				inAstroFrontmatter = false
+				astroFrontmatterClosed = true
+				continue
+			}
+		}
+		if isComponentFile {
+			lowLine := strings.ToLower(line)
+			if strings.HasPrefix(lowLine, "<script") && !strings.Contains(lowLine, "</script>") {
+				inScriptBlock = true
+				continue
+			}
+			if strings.Contains(lowLine, "</script>") {
+				inScriptBlock = false
+				continue
+			}
+		}
+
+		indentCols := leadingIndentWidth(rawLine)
+		isTopLevel := indentCols == 0 && braceDepth == 0
+		parseAsTS := ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || (isComponentFile && (inAstroFrontmatter || inScriptBlock))
+
+		if parseAsTS {
 			if dm := tsDecoratorEpRe.FindStringSubmatch(line); dm != nil {
 				if dm[1] == "Controller" {
 					controllerPrefix = "/" + strings.Trim(dm[2], "/")
@@ -482,6 +562,30 @@ func parseDeepLightweight(project, absPath, relSlash, ext, content string) ([]st
 					Weight:  0.60,
 				})
 			}
+		}
+
+		// Template component tags (<Header, <AppointmentForm) for Astro/Vue/Svelte/TSX/JSX
+		if (isComponentFile && !inAstroFrontmatter && !inScriptBlock) || ext == ".tsx" || ext == ".jsx" {
+			for _, jm := range jsxComponentRe.FindAllStringSubmatch(line, 4) {
+				comp := jm[1]
+				k := currentScopeID + "|comp|" + comp
+				if !seenScopeEdges[k] {
+					seenScopeEdges[k] = true
+					edges = append(edges, store.Edge{
+						SrcID:   currentScopeID,
+						DstName: comp,
+						Rel:     "calls",
+						Path:    absPath,
+						Line:    ln,
+						Weight:  0.72,
+					})
+				}
+			}
+		}
+
+		switch ext {
+		case ".ts", ".tsx", ".js", ".jsx", ".mjs", ".astro", ".vue", ".svelte":
+			// Handled above via parseAsTS and template component scan
 
 		case ".py":
 			if pm := pyDecoratorEpRe.FindStringSubmatch(line); pm != nil {
@@ -657,6 +761,123 @@ func parseDeepLightweight(project, absPath, relSlash, ext, content string) ([]st
 					})
 				}
 			}
+
+		case ".php":
+			if pm := phpSymbolRe.FindStringSubmatch(line); pm != nil {
+				kind, name, title := "function", pm[3], "function "+pm[3]
+				if pm[1] != "" {
+					kind, name, title = "type", pm[2], pm[1]+" "+pm[2]
+				}
+				if name != "" {
+					symID := fmt.Sprintf("%s:%s:%s:%s:%d", kind, project, relSlash, name, ln)
+					nodes = append(nodes, store.Node{
+						ID:        symID,
+						Kind:      kind,
+						Name:      name,
+						Title:     title,
+						Project:   project,
+						Path:      absPath,
+						LineStart: ln,
+						LineEnd:   ln,
+						Summary:   fmt.Sprintf("PHP %s in %s", title, relSlash),
+					})
+					currentScopeID = symID
+				}
+			} else if im := genericImportRe.FindStringSubmatch(line); im != nil {
+				edges = append(edges, store.Edge{SrcID: fileID, DstName: filepath.Base(strings.ReplaceAll(im[1], "\\", "/")), Rel: "imports", Path: absPath, Line: ln, Weight: 0.60})
+			}
+
+		case ".rs":
+			if rm := rustSymbolRe.FindStringSubmatch(line); rm != nil {
+				kind, name, title := "function", rm[3], "fn "+rm[3]
+				if rm[1] != "" {
+					kind, name, title = "type", rm[2], rm[1]+" "+rm[2]
+				}
+				if name != "" {
+					symID := fmt.Sprintf("%s:%s:%s:%s:%d", kind, project, relSlash, name, ln)
+					nodes = append(nodes, store.Node{
+						ID:        symID,
+						Kind:      kind,
+						Name:      name,
+						Title:     title,
+						Project:   project,
+						Path:      absPath,
+						LineStart: ln,
+						LineEnd:   ln,
+						Summary:   fmt.Sprintf("Rust %s in %s", title, relSlash),
+					})
+					currentScopeID = symID
+				}
+			}
+
+		case ".swift":
+			if sm := swiftSymbolRe.FindStringSubmatch(line); sm != nil {
+				kind, name, title := "function", sm[3], "func "+sm[3]
+				if sm[1] != "" {
+					kind, name, title = "type", sm[2], sm[1]+" "+sm[2]
+				}
+				if name != "" {
+					symID := fmt.Sprintf("%s:%s:%s:%s:%d", kind, project, relSlash, name, ln)
+					nodes = append(nodes, store.Node{
+						ID:        symID,
+						Kind:      kind,
+						Name:      name,
+						Title:     title,
+						Project:   project,
+						Path:      absPath,
+						LineStart: ln,
+						LineEnd:   ln,
+						Summary:   fmt.Sprintf("Swift %s in %s", title, relSlash),
+					})
+					currentScopeID = symID
+				}
+			}
+
+		case ".kt", ".java":
+			if jm := jvmSymbolRe.FindStringSubmatch(line); jm != nil {
+				kind, name, title := "function", jm[3], "fun "+jm[3]
+				if jm[1] != "" {
+					kind, name, title = "type", jm[2], jm[1]+" "+jm[2]
+				}
+				if name != "" {
+					symID := fmt.Sprintf("%s:%s:%s:%s:%d", kind, project, relSlash, name, ln)
+					nodes = append(nodes, store.Node{
+						ID:        symID,
+						Kind:      kind,
+						Name:      name,
+						Title:     title,
+						Project:   project,
+						Path:      absPath,
+						LineStart: ln,
+						LineEnd:   ln,
+						Summary:   fmt.Sprintf("%s %s in %s", strings.TrimPrefix(ext, "."), title, relSlash),
+					})
+					currentScopeID = symID
+				}
+			}
+
+		case ".rb":
+			if rbm := rubySymbolRe.FindStringSubmatch(line); rbm != nil {
+				kind, name, title := "function", rbm[3], "def "+rbm[3]
+				if rbm[1] != "" {
+					kind, name, title = "type", rbm[2], rbm[1]+" "+rbm[2]
+				}
+				if name != "" {
+					symID := fmt.Sprintf("%s:%s:%s:%s:%d", kind, project, relSlash, name, ln)
+					nodes = append(nodes, store.Node{
+						ID:        symID,
+						Kind:      kind,
+						Name:      name,
+						Title:     title,
+						Project:   project,
+						Path:      absPath,
+						LineStart: ln,
+						LineEnd:   ln,
+						Summary:   fmt.Sprintf("Ruby %s in %s", title, relSlash),
+					})
+					currentScopeID = symID
+				}
+			}
 		}
 
 		// Detect ORM table declarations in TS/JS/Python (Drizzle pgTable/sqliteTable, SQLAlchemy __tablename__, TypeORM @Entity)
@@ -681,7 +902,7 @@ func parseDeepLightweight(project, absPath, relSlash, ext, content string) ([]st
 		}
 
 		// Update brace depth after inspecting current line
-		if ext == ".ts" || ext == ".tsx" || ext == ".js" || ext == ".jsx" || ext == ".mjs" || ext == ".dart" {
+		if parseAsTS || ext == ".dart" {
 			braceDepth += countBraceDelta(line)
 			if braceDepth < 0 {
 				braceDepth = 0
@@ -781,6 +1002,37 @@ func parseDeepLightweight(project, absPath, relSlash, ext, content string) ([]st
 		}
 	}
 	return nodes, edges
+}
+
+func inferFileBasedRoute(relSlash, ext string) string {
+	switch ext {
+	case ".astro", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".svelte", ".vue":
+	default:
+		return ""
+	}
+	lower := strings.ToLower(relSlash)
+	idx := strings.Index(lower, "src/pages/")
+	prefixLen := len("src/pages/")
+	if idx < 0 {
+		idx = strings.Index(lower, "pages/")
+		prefixLen = len("pages/")
+		if idx != 0 {
+			return ""
+		}
+	}
+	sub := relSlash[idx+prefixLen:]
+	// Skip non-route partials prefixed with underscore
+	for _, seg := range strings.Split(sub, "/") {
+		if strings.HasPrefix(seg, "_") {
+			return ""
+		}
+	}
+	route := strings.TrimSuffix(sub, ext)
+	route = strings.TrimSuffix(route, "/index")
+	if route == "index" || route == "" {
+		return "/"
+	}
+	return "/" + strings.TrimLeft(route, "/")
 }
 
 func extractRoutePath(val string) string {

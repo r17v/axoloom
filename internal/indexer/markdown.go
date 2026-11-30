@@ -16,16 +16,62 @@ import (
 )
 
 var (
-	wikiLinkRe = regexp.MustCompile(`\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]`)
-	codeSpanRe = regexp.MustCompile("`([A-Za-z0-9_./-]{3,80})`")
-	calloutRe  = regexp.MustCompile(`^>\s*\[!(important|warning|caution)\]\s*(.*)$`)
+	wikiLinkRe       = regexp.MustCompile(`\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]`)
+	codeSpanRe       = regexp.MustCompile("`([A-Za-z0-9_./-]{3,80})`")
+	calloutRe        = regexp.MustCompile(`^>\s*\[!(important|warning|caution)\]\s*(.*)$`)
+	numberedFolderRe = regexp.MustCompile(`^\d+\.\s+`)
 )
 
+// VaultIndexOptions configures canonical vault-to-code project mapping during indexing.
+type VaultIndexOptions struct {
+	Repos          []string
+	ProjectAliases map[string]string
+}
+
 func IndexVault(st *store.Store, vaultRoot string) (int, error) {
+	return IndexVaultWithOptions(st, vaultRoot, VaultIndexOptions{})
+}
+
+func IndexVaultWithOptions(st *store.Store, vaultRoot string, opts VaultIndexOptions) (int, error) {
 	absRoot, err := filepath.Abs(vaultRoot)
 	if err != nil {
 		return 0, err
 	}
+	canonicalByLower := map[string]string{}
+	for _, r := range opts.Repos {
+		if absR, rerr := filepath.Abs(r); rerr == nil {
+			base := filepath.Base(absR)
+			if base != "" && base != "." && base != string(filepath.Separator) {
+				canonicalByLower[strings.ToLower(base)] = base
+			}
+		}
+	}
+	aliasByLower := map[string]string{}
+	for k, v := range opts.ProjectAliases {
+		kl := strings.ToLower(strings.TrimSpace(k))
+		vt := strings.TrimSpace(v)
+		if kl != "" && vt != "" {
+			if canon, ok := canonicalByLower[strings.ToLower(vt)]; ok {
+				vt = canon
+			}
+			aliasByLower[kl] = vt
+		}
+	}
+	resolveProject := func(name string) string {
+		trimmed := strings.TrimSpace(name)
+		if trimmed == "" {
+			return ""
+		}
+		low := strings.ToLower(trimmed)
+		if mapped, ok := aliasByLower[low]; ok {
+			return mapped
+		}
+		if canon, ok := canonicalByLower[low]; ok {
+			return canon
+		}
+		return trimmed
+	}
+
 	indexed := 0
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -51,16 +97,22 @@ func IndexVault(st *store.Store, vaultRoot string) (int, error) {
 		if err != nil {
 			return nil
 		}
-		sum := sha256Hex(raw) + ":v4"
+		rel, _ := filepath.Rel(absRoot, path)
+		project := inferNoteProjectResolved(rel, canonicalByLower, aliasByLower)
+		sum := sha256Hex(raw) + ":v5:" + project
 		if prev, ok := st.FileHash(path); ok && prev == sum {
 			return nil
 		}
-		rel, _ := filepath.Rel(absRoot, path)
-		project := inferNoteProject(rel)
 
 		switch ext {
 		case ".md":
 			node, edges, guards := parseMarkdownNote(path, rel, project, string(raw))
+			if resolved := resolveProject(node.Project); resolved != "" {
+				node.Project = resolved
+				for i := range guards {
+					guards[i].Project = resolved
+				}
+			}
 			if err := st.ReplaceFileIndex(path, "vault", sum, []store.Node{node}, edges, guards); err != nil {
 				return err
 			}
@@ -95,14 +147,33 @@ func inferNoteLayer(rel string) string {
 }
 
 func inferNoteProject(rel string) string {
+	return inferNoteProjectResolved(rel, nil, nil)
+}
+
+func inferNoteProjectResolved(rel string, canonicalByLower, aliasByLower map[string]string) string {
 	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) < 2 {
+		return "root"
+	}
+	dirs := parts[:len(parts)-1]
+	// 1. Prefer explicit alias or exact known repo match walking deepest -> shallowest
+	for i := len(dirs) - 1; i >= 0; i-- {
+		low := strings.ToLower(strings.TrimSpace(dirs[i]))
+		if mapped, ok := aliasByLower[low]; ok {
+			return mapped
+		}
+		if canon, ok := canonicalByLower[low]; ok {
+			return canon
+		}
+	}
+	// 2. If deepest dir is a numbered topic subfolder (e.g. "1. Auth") inside a project folder, inherit parent project
+	if len(dirs) >= 2 && numberedFolderRe.MatchString(dirs[len(dirs)-1]) && !numberedFolderRe.MatchString(dirs[len(dirs)-2]) {
+		return dirs[len(dirs)-2]
+	}
 	if len(parts) >= 3 {
 		return parts[len(parts)-2]
 	}
-	if len(parts) == 2 {
-		return parts[0]
-	}
-	return "root"
+	return parts[0]
 }
 
 func parseMarkdownNote(absPath, relPath, defaultProject, content string) (store.Node, []store.Edge, []store.Guardrail) {
