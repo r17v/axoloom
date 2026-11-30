@@ -38,7 +38,15 @@ var (
 	swiftSymbolRe   = regexp.MustCompile(`^(?:(?:public|private|fileprivate|internal|open|final|indirect|override|static|class|mutating)\s+)*(?:(class|struct|enum|protocol|actor|extension)\s+([A-Za-z_][A-Za-z0-9_]*)|func\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\())`)
 	jvmSymbolRe     = regexp.MustCompile(`^(?:(?:public|private|protected|internal|abstract|final|open|sealed|data|static|suspend|override|inline)\s+)*(?:(class|interface|enum|object|record)\s+([A-Za-z_][A-Za-z0-9_]*)|fun\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<|\())`)
 	rubySymbolRe    = regexp.MustCompile(`^(?:(class|module)\s+([A-Z][A-Za-z0-9_:]*)|def\s+(?:self\.)?([A-Za-z_][A-Za-z0-9_!?]*))`)
-	genericImportRe = regexp.MustCompile(`^(?:import|use|require|require_once|include|include_once)\s+["']?([A-Za-z0-9_./\\:@-]+)["']?`)
+	csSymbolRe      = regexp.MustCompile(`^(?:(?:public|private|protected|internal|static|abstract|sealed|partial|readonly|async|override|virtual)\s+)*(?:(class|struct|interface|record|enum)\s+([A-Za-z_][A-Za-z0-9_]*)|[A-Za-z_][A-Za-z0-9_<>,?\[\]\s]*\s+([A-Za-z_][A-Za-z0-9_]*)\s*\()`)
+	csRouteAttrRe   = regexp.MustCompile(`^\[(?:Route|HttpGet|HttpPost|HttpPut|HttpDelete|HttpPatch)\(\s*"([^"]+)"\s*\)\]`)
+	ccppSymbolRe    = regexp.MustCompile(`^(?:(?:template\s*<[^>]+>\s*)?(?:class|struct|enum(?:\s+class)?|namespace)\s+([A-Za-z_][A-Za-z0-9_]*)|(?:(?:static|inline|virtual|extern|constexpr|unsigned|signed|const)\s+)*[A-Za-z_][A-Za-z0-9_:*&<>]*\s+([A-Za-z_][A-Za-z0-9_:]*)\s*\([^;]*\)\s*(?:const\s*)?\{?)`)
+	ccppIncludeRe   = regexp.MustCompile(`^#include\s+"([^"]+)"`)
+	tfBlockRe       = regexp.MustCompile(`^(resource|data|module|variable|output)\s+"([^"]+)"(?:\s+"([^"]+)")?`)
+	tsRequireRe     = regexp.MustCompile(`require\(\s*['"]([^'"]+)['"]\s*\)`)
+	pyImportRe      = regexp.MustCompile(`^(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.]+))`)
+	dartImportRe    = regexp.MustCompile(`^(?:import|export|part)\s+['"]([^'"]+)['"]`)
+	genericImportRe = regexp.MustCompile(`^(?:import|use|using|require|require_once|include|include_once)\s+["']?([A-Za-z0-9_./\\:@-]+)["']?`)
 )
 
 var sqlStopwords = map[string]bool{
@@ -63,6 +71,7 @@ func IndexCodeRepo(st *store.Store, repoRoot string) (int, error) {
 		return 0, err
 	}
 	project := filepath.Base(absRoot)
+	resolver := NewRepoImportResolver(project, absRoot)
 	indexed := 0
 
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
@@ -83,7 +92,7 @@ func IndexCodeRepo(st *store.Store, repoRoot string) (int, error) {
 
 		ext := strings.ToLower(filepath.Ext(d.Name()))
 		switch ext {
-		case ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".astro", ".vue", ".svelte", ".py", ".dart", ".sql", ".prisma", ".php", ".rs", ".swift", ".kt", ".java", ".rb":
+		case ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".astro", ".vue", ".svelte", ".py", ".dart", ".sql", ".prisma", ".php", ".rs", ".swift", ".kt", ".java", ".rb", ".cs", ".c", ".h", ".cpp", ".cc", ".hpp", ".tf":
 		default:
 			return nil
 		}
@@ -96,7 +105,7 @@ func IndexCodeRepo(st *store.Store, repoRoot string) (int, error) {
 		if err != nil {
 			return nil
 		}
-		sum := sha256Hex(raw) + ":v3"
+		sum := sha256Hex(raw) + ":v4"
 		if prev, ok := st.FileHash(path); ok && prev == sum {
 			return nil
 		}
@@ -107,9 +116,9 @@ func IndexCodeRepo(st *store.Store, repoRoot string) (int, error) {
 		var nodes []store.Node
 		var edges []store.Edge
 		if ext == ".go" {
-			nodes, edges = parseGoAST(project, path, relSlash, raw)
+			nodes, edges = parseGoAST(project, path, relSlash, raw, resolver)
 		} else {
-			nodes, edges = parseDeepLightweight(project, path, relSlash, ext, string(raw))
+			nodes, edges = parseDeepLightweight(project, path, relSlash, ext, string(raw), resolver)
 		}
 
 		if err := st.ReplaceFileIndex(path, "code:"+project, sum, nodes, edges, nil); err != nil {
@@ -125,7 +134,7 @@ func IndexCodeRepo(st *store.Store, repoRoot string) (int, error) {
 	return indexed, nil
 }
 
-func parseGoAST(project, absPath, relSlash string, src []byte) ([]store.Node, []store.Edge) {
+func parseGoAST(project, absPath, relSlash string, src []byte, resolver *RepoImportResolver) ([]store.Node, []store.Edge) {
 	fileID := fmt.Sprintf("file:%s:%s", project, relSlash)
 	linesCount := strings.Count(string(src), "\n") + 1
 	nodes := []store.Node{{
@@ -151,9 +160,14 @@ func parseGoAST(project, absPath, relSlash string, src []byte) ([]store.Node, []
 	for _, imp := range f.Imports {
 		impPath := strings.Trim(imp.Path.Value, `"`)
 		pos := fset.Position(imp.Pos())
+		dstName, dstID := filepath.Base(impPath), ""
+		if resolver != nil {
+			dstName, dstID = resolver.ResolveGoImport(impPath)
+		}
 		edges = append(edges, store.Edge{
 			SrcID:   fileID,
-			DstName: filepath.Base(impPath),
+			DstName: dstName,
+			DstID:   dstID,
 			Rel:     "imports",
 			Path:    absPath,
 			Line:    pos.Line,
@@ -321,7 +335,7 @@ func parseGoAST(project, absPath, relSlash string, src []byte) ([]store.Node, []
 	return nodes, edges
 }
 
-func parseDeepLightweight(project, absPath, relSlash, ext, content string) ([]store.Node, []store.Edge) {
+func parseDeepLightweight(project, absPath, relSlash, ext, content string, resolver *RepoImportResolver) ([]store.Node, []store.Edge) {
 	fileID := fmt.Sprintf("file:%s:%s", project, relSlash)
 	lines := strings.Split(content, "\n")
 	complexity := "simple"
@@ -553,13 +567,33 @@ func parseDeepLightweight(project, absPath, relSlash, ext, content string) ([]st
 			}
 
 			if im := tsImportRe.FindStringSubmatch(line); im != nil {
+				dstName, dstID := filepath.Base(im[1]), ""
+				if resolver != nil {
+					dstName, dstID = resolver.ResolveTSImport(relSlash, im[1])
+				}
 				edges = append(edges, store.Edge{
 					SrcID:   fileID,
-					DstName: filepath.Base(im[1]),
+					DstName: dstName,
+					DstID:   dstID,
 					Rel:     "imports",
 					Path:    absPath,
 					Line:    ln,
-					Weight:  0.60,
+					Weight:  0.65,
+				})
+			}
+			if rm := tsRequireRe.FindStringSubmatch(line); rm != nil {
+				dstName, dstID := filepath.Base(rm[1]), ""
+				if resolver != nil {
+					dstName, dstID = resolver.ResolveTSImport(relSlash, rm[1])
+				}
+				edges = append(edges, store.Edge{
+					SrcID:   fileID,
+					DstName: dstName,
+					DstID:   dstID,
+					Rel:     "imports",
+					Path:    absPath,
+					Line:    ln,
+					Weight:  0.65,
 				})
 			}
 		}
@@ -588,6 +622,25 @@ func parseDeepLightweight(project, absPath, relSlash, ext, content string) ([]st
 			// Handled above via parseAsTS and template component scan
 
 		case ".py":
+			if pim := pyImportRe.FindStringSubmatch(line); pim != nil {
+				spec := pim[1]
+				if spec == "" {
+					spec = pim[2]
+				}
+				dstName, dstID := filepath.Base(strings.ReplaceAll(spec, ".", "/")), ""
+				if resolver != nil {
+					dstName, dstID = resolver.ResolvePythonImport(relSlash, spec)
+				}
+				edges = append(edges, store.Edge{
+					SrcID:   fileID,
+					DstName: dstName,
+					DstID:   dstID,
+					Rel:     "imports",
+					Path:    absPath,
+					Line:    ln,
+					Weight:  0.65,
+				})
+			}
 			if pm := pyDecoratorEpRe.FindStringSubmatch(line); pm != nil {
 				pendingDecoratorRoute = pm[2]
 			}
@@ -663,6 +716,23 @@ func parseDeepLightweight(project, absPath, relSlash, ext, content string) ([]st
 			}
 
 		case ".dart":
+			if dim := dartImportRe.FindStringSubmatch(line); dim != nil {
+				dstName, dstID := filepath.Base(dim[1]), ""
+				if resolver != nil {
+					dstName, dstID = resolver.ResolveDartImport(relSlash, dim[1])
+				}
+				if dstName != "" {
+					edges = append(edges, store.Edge{
+						SrcID:   fileID,
+						DstName: dstName,
+						DstID:   dstID,
+						Rel:     "imports",
+						Path:    absPath,
+						Line:    ln,
+						Weight:  0.65,
+					})
+				}
+			}
 			if m := dartClassRe.FindStringSubmatch(line); m != nil {
 				symID := fmt.Sprintf("type:%s:%s:%s:%d", project, relSlash, m[2], ln)
 				nodes = append(nodes, store.Node{
@@ -877,6 +947,105 @@ func parseDeepLightweight(project, absPath, relSlash, ext, content string) ([]st
 					})
 					currentScopeID = symID
 				}
+			}
+
+		case ".cs":
+			if rm := csRouteAttrRe.FindStringSubmatch(line); rm != nil {
+				route := "/" + strings.TrimLeft(rm[1], "/")
+				epID := fmt.Sprintf("endpoint:%s:%s", project, route)
+				if !seenEndpoints[epID] {
+					seenEndpoints[epID] = true
+					nodes = append(nodes, store.Node{
+						ID:        epID,
+						Kind:      "endpoint",
+						Name:      route,
+						Title:     "HTTP " + route,
+						Project:   project,
+						Path:      absPath,
+						LineStart: ln,
+						LineEnd:   ln,
+						Summary:   fmt.Sprintf("ASP.NET route %s in %s", route, relSlash),
+					})
+					edges = append(edges, store.Edge{SrcID: currentScopeID, DstName: route, DstID: epID, Rel: "provides_endpoint", Path: absPath, Line: ln, Weight: 0.90})
+				}
+			} else if csm := csSymbolRe.FindStringSubmatch(line); csm != nil {
+				kind, name, title := "function", csm[3], "method "+csm[3]
+				if csm[1] != "" {
+					kind, name, title = "type", csm[2], csm[1]+" "+csm[2]
+				}
+				if name != "" && !callStopwords[name] {
+					symID := fmt.Sprintf("%s:%s:%s:%s:%d", kind, project, relSlash, name, ln)
+					nodes = append(nodes, store.Node{
+						ID:        symID,
+						Kind:      kind,
+						Name:      name,
+						Title:     title,
+						Project:   project,
+						Path:      absPath,
+						LineStart: ln,
+						LineEnd:   ln,
+						Summary:   fmt.Sprintf("C# %s in %s", title, relSlash),
+					})
+					currentScopeID = symID
+				}
+			}
+
+		case ".c", ".h", ".cpp", ".cc", ".hpp":
+			if inc := ccppIncludeRe.FindStringSubmatch(line); inc != nil {
+				dstName, dstID := filepath.Base(inc[1]), ""
+				if resolver != nil {
+					dstName, dstID = resolver.ResolveLocalFileImport(relSlash, inc[1], []string{".h", ".hpp"})
+				}
+				edges = append(edges, store.Edge{SrcID: fileID, DstName: dstName, DstID: dstID, Rel: "imports", Path: absPath, Line: ln, Weight: 0.65})
+			} else if cm := ccppSymbolRe.FindStringSubmatch(line); cm != nil {
+				kind, name, title := "function", cm[2], "func "+cm[2]
+				if cm[1] != "" {
+					kind, name, title = "type", cm[1], "type "+cm[1]
+				}
+				if idx := strings.LastIndex(name, "::"); idx >= 0 {
+					name = name[idx+2:]
+				}
+				if name != "" && !callStopwords[name] {
+					symID := fmt.Sprintf("%s:%s:%s:%s:%d", kind, project, relSlash, name, ln)
+					nodes = append(nodes, store.Node{
+						ID:        symID,
+						Kind:      kind,
+						Name:      name,
+						Title:     title,
+						Project:   project,
+						Path:      absPath,
+						LineStart: ln,
+						LineEnd:   ln,
+						Summary:   fmt.Sprintf("C/C++ %s in %s", title, relSlash),
+					})
+					currentScopeID = symID
+				}
+			}
+
+		case ".tf":
+			if tfm := tfBlockRe.FindStringSubmatch(line); tfm != nil {
+				bKind := tfm[1]
+				name := tfm[2]
+				if tfm[3] != "" {
+					name = tfm[2] + "." + tfm[3]
+				}
+				kind := "type"
+				if bKind == "module" {
+					kind = "function"
+				}
+				symID := fmt.Sprintf("%s:%s:%s:%s:%d", kind, project, relSlash, name, ln)
+				nodes = append(nodes, store.Node{
+					ID:        symID,
+					Kind:      kind,
+					Name:      name,
+					Title:     bKind + " " + name,
+					Project:   project,
+					Path:      absPath,
+					LineStart: ln,
+					LineEnd:   ln,
+					Summary:   fmt.Sprintf("Terraform %s %s in %s", bKind, name, relSlash),
+				})
+				currentScopeID = symID
 			}
 		}
 

@@ -208,4 +208,48 @@ func TestCaptureOrderCharge(t *testing.T) {
 	if ctxResp.Result.IsError || !strings.Contains(ctxResp.Result.Content[0].Text, "CaptureOrderCharge") {
 		t.Fatalf("expected fuzzy axoloom_blast_radius to match CaptureOrderCharge, got: %s", ctxResp.Result.Content[0].Text)
 	}
+
+	// Verify axoloom_explore one-shot verbatim source + cross-call SHA dedup + invalidation on file edit
+	longGo := `package billing
+
+// CaptureOrderCharge executes an idempotent integer-cent capture with ledger audit.
+func CaptureOrderCharge(orderID string, cents int64) error {
+	if orderID == "" {
+		return nil
+	}
+	if cents <= 0 {
+		return nil
+	}
+	_ = orderID
+	_ = cents
+	return nil
+}
+
+func HandleCheckoutHTTP(id string) error {
+	return CaptureOrderCharge(id, 4900)
+}
+`
+	if err := os.WriteFile(filepath.Join(repoDir, "checkout.go"), []byte(longGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = indexer.IndexCodeRepo(st, repoDir)
+	_ = st.ResolveEdges()
+
+	exp1, isErr := srv.ExecuteTool("axoloom_explore", map[string]any{"query": "CaptureOrderCharge", "project": "billing-service"})
+	if isErr || !strings.Contains(exp1, "func CaptureOrderCharge") || !strings.Contains(exp1, "Permanent Billing Guardrails") {
+		t.Fatalf("expected axoloom_explore 1st call to return verbatim code + guardrails, got err=%v: %s", isErr, exp1)
+	}
+	exp2, isErr := srv.ExecuteTool("axoloom_explore", map[string]any{"query": "CaptureOrderCharge", "project": "billing-service"})
+	if isErr || !strings.Contains(exp2, `"deduped":true`) || !strings.Contains(exp2, "already delivered in this session") {
+		t.Fatalf("expected axoloom_explore 2nd call to dedup unchanged span, got err=%v: %s", isErr, exp2)
+	}
+	// Modify file -> SHA changes -> 3rd call MUST re-emit updated source instead of stale pointer
+	editedGo := strings.Replace(longGo, "return nil\n}", "return nil // updated-sentinel\n}", 1)
+	if err := os.WriteFile(filepath.Join(repoDir, "checkout.go"), []byte(editedGo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exp3, isErr := srv.ExecuteTool("axoloom_explore", map[string]any{"query": "CaptureOrderCharge", "project": "billing-service"})
+	if isErr || !strings.Contains(exp3, "updated-sentinel") || strings.Contains(exp3, `"deduped":true`) {
+		t.Fatalf("expected axoloom_explore 3rd call after file edit to invalidate dedup and re-emit updated source, got err=%v: %s", isErr, exp3)
+	}
 }

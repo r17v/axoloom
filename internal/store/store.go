@@ -463,6 +463,14 @@ func (s *Store) ResolveEdges() error {
 			if !strings.EqualFold(title, name) {
 				addCand(title, c)
 			}
+			if kind == "file" {
+				if stem := strings.TrimSuffix(name, filepath.Ext(name)); stem != "" && stem != name {
+					addCand(stem, c)
+				}
+				if stemTitle := strings.TrimSuffix(title, filepath.Ext(title)); stemTitle != "" && stemTitle != title {
+					addCand(stemTitle, c)
+				}
+			}
 		}
 	}
 	nrows.Close()
@@ -497,6 +505,8 @@ func (s *Store) ResolveEdges() error {
 			rank := 4
 			switch {
 			case rel == "wikilink" && c.kind == "note":
+				rank = 0
+			case rel == "imports" && c.kind == "file":
 				rank = 0
 			case rel == "queries_table" && c.kind == "table":
 				rank = 0

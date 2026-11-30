@@ -23,7 +23,7 @@ import (
 	"github.com/r17v/axoloom/internal/webui"
 )
 
-const version = "0.6.0"
+const version = "0.7.0"
 
 type multiFlag []string
 
@@ -56,6 +56,12 @@ func main() {
 		err = cmdClip(args)
 	case "context":
 		err = cmdContext(args)
+	case "explore":
+		err = cmdExplore(args)
+	case "cycles":
+		err = cmdCycles(args)
+	case "affected":
+		err = cmdAffected(args)
 	case "blast":
 		err = cmdBlast(args)
 	case "guard":
@@ -95,6 +101,9 @@ Usage:
   axoloom drift    [--dir <path>] [--project <name>] [--json]
   axoloom clip     [--dir <path>] [--folder Inbox] [--project <name>] <url>
   axoloom context  [--dir <path>] [--project <name>] [--budget <tokens>] [--json] <query>
+  axoloom explore  [--dir <path>] [--project <name>] [--budget <tokens>] [--json] <query>
+  axoloom cycles   [--dir <path>] [--project <name>] [--json]
+  axoloom affected [--dir <path>] [--project <name>] [--json] [files...]
   axoloom blast    [--dir <path>] [--json] <symbol-or-file>
   axoloom guard    [--json] [path]
   axoloom handoff  [--dir <path>] <device> <summary>
@@ -782,5 +791,168 @@ func cmdClip(args []string) error {
 		_ = st.ResolveEdges()
 	}
 	fmt.Printf("Clipped %q -> %s\n", res.Title, destFile)
+	return nil
+}
+
+func cmdExplore(args []string) error {
+	fs := flag.NewFlagSet("explore", flag.ContinueOnError)
+	dir := fs.String("dir", ".", "Workspace directory")
+	project := fs.String("project", "", "Filter by project")
+	budget := fs.Int("budget", 2200, "Token budget")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if query == "" {
+		return fmt.Errorf("missing query")
+	}
+	cfg := packs.LoadConfig(*dir)
+	st, err := store.Open(defaultDBPath(*dir))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	srv := &mcp.Server{
+		Store:          st,
+		WorkDir:        *dir,
+		Vault:          cfg.Vault,
+		Repos:          cfg.Repos,
+		ProjectAliases: cfg.ProjectAliases,
+		TokenBudget:    *budget,
+	}
+	raw, isErr := srv.ExecuteTool("axoloom_explore", map[string]any{
+		"query":         query,
+		"project":       *project,
+		"budget_tokens": *budget,
+	})
+	if isErr {
+		return fmt.Errorf("%s", raw)
+	}
+	if *asJSON {
+		fmt.Println(raw)
+		return nil
+	}
+	var res struct {
+		Guardrails []store.Guardrail `json:"guardrails"`
+		Notes      []store.NoteHit   `json:"notes"`
+		CodeSource []struct {
+			Symbol    string   `json:"symbol"`
+			Path      string   `json:"path"`
+			LineStart int      `json:"line_start"`
+			LineEnd   int      `json:"line_end"`
+			Callers   []string `json:"callers"`
+			Code      string   `json:"code"`
+		} `json:"code_source"`
+	}
+	_ = json.Unmarshal([]byte(raw), &res)
+	fmt.Printf("# Axoloom Explore: %s\n\n", query)
+	for _, g := range res.Guardrails {
+		fmt.Printf("> [!important] [%s] %s: %s\n", g.Project, g.Title, strings.ReplaceAll(g.Body, "\n", " "))
+	}
+	if len(res.Notes) > 0 {
+		fmt.Println("\n## Linked Vault Notes")
+		for _, n := range res.Notes {
+			fmt.Printf("- **%s** (%s)\n", n.Title, n.Path)
+		}
+	}
+	if len(res.CodeSource) > 0 {
+		fmt.Println("\n## Verbatim Source")
+		for _, c := range res.CodeSource {
+			fmt.Printf("\n### `%s` (%s:%d-%d)\n", c.Symbol, c.Path, c.LineStart, c.LineEnd)
+			if len(c.Callers) > 0 {
+				fmt.Printf("Callers: %s\n", strings.Join(c.Callers, ", "))
+			}
+			fmt.Print(c.Code)
+		}
+	}
+	return nil
+}
+
+func cmdCycles(args []string) error {
+	fs := flag.NewFlagSet("cycles", flag.ContinueOnError)
+	dir := fs.String("dir", ".", "Workspace directory")
+	project := fs.String("project", "", "Optional project filter")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	st, err := store.Open(defaultDBPath(*dir))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	cycles, err := st.FindImportCycles(*project)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(map[string]any{"count": len(cycles), "cycles": cycles})
+	} else if len(cycles) == 0 {
+		fmt.Println("No circular imports detected.")
+	} else {
+		fmt.Printf("Detected %d circular import cycle(s):\n", len(cycles))
+		for i, c := range cycles {
+			fmt.Printf("  %d. [%s] %s\n", i+1, c.Project, strings.Join(c.Files, " -> "))
+		}
+	}
+	if len(cycles) > 0 {
+		os.Exit(1)
+	}
+	return nil
+}
+
+func cmdAffected(args []string) error {
+	fs := flag.NewFlagSet("affected", flag.ContinueOnError)
+	dir := fs.String("dir", ".", "Workspace directory")
+	project := fs.String("project", "", "Optional project filter")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg := packs.LoadConfig(*dir)
+	changed := fs.Args()
+	if len(changed) == 0 {
+		states := gitops.InspectAll(cfg.Vault, cfg.Repos)
+		projLow := strings.ToLower(strings.TrimSpace(*project))
+		for _, gs := range states {
+			if gs.Kind == "vault" {
+				continue
+			}
+			if projLow != "" && !strings.Contains(strings.ToLower(gs.Name), projLow) {
+				continue
+			}
+			for _, ch := range gs.Changes {
+				changed = append(changed, ch.RelPath)
+			}
+		}
+	}
+	st, err := store.Open(defaultDBPath(*dir))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	rep, err := st.FindAffectedTests(*project, changed)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+	if len(rep.Tests) == 0 {
+		fmt.Printf("No affected test files found for %d changed path(s).\n", len(rep.ChangedFiles))
+		return nil
+	}
+	fmt.Printf("Affected tests (%d) for %d changed file(s):\n", len(rep.Tests), len(rep.ChangedFiles))
+	for _, t := range rep.Tests {
+		fmt.Printf("  [hop %d | %s] %s (%s)\n", t.Hops, t.Project, t.Path, t.Via)
+	}
 	return nil
 }

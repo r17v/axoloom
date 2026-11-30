@@ -215,3 +215,115 @@ pub fn check_quota(id: &str) -> bool { true }`
 		t.Fatalf("unexpected onboarding digest: %+v (err=%v)", onboard, err)
 	}
 }
+
+func TestImportAliasResolverCyclesAffectedAndExtraLanguages(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "poly-repo")
+	if err := os.MkdirAll(filepath.Join(repo, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	tsconfig := `{
+  // JSONC comment should be handled cleanly
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"]
+    }
+  }
+}`
+	srcA := "import { calcTax } from '@/b';\nexport function runA() { return calcTax(100); }\n"
+	srcB := "import { runA } from './a';\nimport { roundCents } from './utils';\nexport function calcTax(v: number) { return roundCents(v); }\n"
+	srcUtils := "export function roundCents(v: number) { return Math.round(v); }\n"
+	srcTest := "import { runA } from './a';\ntest('runA', () => runA());\n"
+	csSrc := "[HttpGet(\"/api/v1/orders\")]\npublic class OrderController {\n  public string ListOrders() { return \"ok\"; }\n}\n"
+	cppSrc := "#include \"math_core.h\"\nclass MatrixEngine {};\nint computeSum(int a, int b) { return a + b; }\n"
+	hSrc := "int computeSum(int a, int b);\n"
+	tfSrc := "resource \"aws_s3_bucket\" \"archive\" {}\nmodule \"vpc_network\" {}\n"
+
+	_ = os.WriteFile(filepath.Join(repo, "tsconfig.json"), []byte(tsconfig), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "src", "a.ts"), []byte(srcA), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "src", "b.ts"), []byte(srcB), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "src", "utils.ts"), []byte(srcUtils), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "src", "app.test.ts"), []byte(srcTest), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "OrderController.cs"), []byte(csSrc), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "engine.cpp"), []byte(cppSrc), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "math_core.h"), []byte(hSrc), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "main.tf"), []byte(tfSrc), 0o644)
+
+	st, err := store.Open(filepath.Join(tmp, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	cnt, err := indexer.IndexCodeRepo(st, repo)
+	if err != nil || cnt != 8 {
+		t.Fatalf("expected 8 code files indexed, got cnt=%d err=%v", cnt, err)
+	}
+	if err := st.ResolveEdges(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify C#, C/C++, Terraform extraction
+	nodes, edges, err := st.ProjectNodesAndEdges("poly-repo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, n := range nodes {
+		found[n.Kind+":"+n.Name] = true
+	}
+	for _, want := range []string{
+		"endpoint:/api/v1/orders",
+		"type:OrderController",
+		"function:ListOrders",
+		"type:MatrixEngine",
+		"function:computeSum",
+		"type:aws_s3_bucket.archive",
+		"function:vpc_network",
+	} {
+		if !found[want] {
+			t.Fatalf("missing expected symbol %q in %v", want, found)
+		}
+	}
+
+	// Verify resolved local imports include tsconfig @/b -> file:poly-repo:src/b.ts and #include "math_core.h"
+	resolvedImports := map[string]bool{}
+	for _, e := range edges {
+		if e.Rel == "imports" && e.DstID != "" {
+			resolvedImports[e.SrcID+"->"+e.DstID] = true
+		}
+	}
+	for _, wantEdge := range []string{
+		"file:poly-repo:src/a.ts->file:poly-repo:src/b.ts",
+		"file:poly-repo:src/b.ts->file:poly-repo:src/a.ts",
+		"file:poly-repo:src/b.ts->file:poly-repo:src/utils.ts",
+		"file:poly-repo:engine.cpp->file:poly-repo:math_core.h",
+	} {
+		if !resolvedImports[wantEdge] {
+			t.Fatalf("missing expected resolved import edge %q; got %v", wantEdge, resolvedImports)
+		}
+	}
+
+	// Verify circular import detection
+	cycles, err := st.FindImportCycles("poly-repo")
+	if err != nil || len(cycles) == 0 {
+		t.Fatalf("expected circular import src/a.ts <-> src/b.ts, got %+v (err=%v)", cycles, err)
+	}
+
+	// Verify transitive affected test discovery: utils.ts <- b.ts <- a.ts <- app.test.ts
+	aff, err := st.FindAffectedTests("poly-repo", []string{"src/utils.ts"})
+	if err != nil || len(aff.Tests) == 0 {
+		t.Fatalf("expected transitive affected test src/app.test.ts, got %+v (err=%v)", aff, err)
+	}
+	matchedTest := false
+	for _, at := range aff.Tests {
+		if filepath.Base(at.Path) == "app.test.ts" {
+			matchedTest = true
+		}
+	}
+	if !matchedTest {
+		t.Fatalf("expected app.test.ts in affected tests, got %+v", aff.Tests)
+	}
+}

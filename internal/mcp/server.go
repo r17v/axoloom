@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +21,13 @@ import (
 	"github.com/r17v/axoloom/internal/store"
 )
 
+type servedSpan struct {
+	SHA256    string
+	LineStart int
+	LineEnd   int
+	Symbol    string
+}
+
 type Server struct {
 	Store          *store.Store
 	WorkDir        string
@@ -28,6 +37,31 @@ type Server struct {
 	TokenBudget    int
 	mu             sync.Mutex
 	lastIndexedAt  time.Time
+	servedSpans    map[string]servedSpan
+}
+
+func contentSHA12(raw []byte) string {
+	h := sha256.Sum256(raw)
+	return hex.EncodeToString(h[:6])
+}
+
+// checkAndMarkServed implements prove-it cross-call SHA deduplication:
+// returns (true, pointer) ONLY if the exact span was already delivered in this session,
+// spans >= minLines, and the file's content bytes are SHA-identical.
+func (s *Server) checkAndMarkServed(key, sha, label string, start, end, minLines int, force bool) (bool, string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.servedSpans == nil {
+		s.servedSpans = map[string]servedSpan{}
+	}
+	spanLen := end - start + 1
+	if !force && spanLen >= minLines {
+		if prev, ok := s.servedSpans[key]; ok && prev.SHA256 == sha {
+			return true, fmt.Sprintf("[already delivered in this session (%s lines %d-%d, file unchanged sha256:%s); pass force=true to re-emit]", label, start, end, sha)
+		}
+	}
+	s.servedSpans[key] = servedSpan{SHA256: sha, LineStart: start, LineEnd: end, Symbol: label}
+	return false, ""
 }
 
 func marshalCompact(v any) string {
@@ -99,7 +133,7 @@ func (s *Server) handleRequest(req rpcRequest) rpcResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    "axoloom",
-					"version": "0.6.0",
+					"version": "0.7.0",
 				},
 			},
 		}
@@ -275,6 +309,11 @@ func (s *Server) ensureFreshIndex(minAge time.Duration) {
 	s.lastIndexedAt = time.Now()
 }
 
+// ExecuteTool exposes MCP tool execution for both stdio JSON-RPC and direct CLI callers.
+func (s *Server) ExecuteTool(name string, args map[string]any) (string, bool) {
+	return s.executeTool(name, args)
+}
+
 func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 	strArg := func(k string) string {
 		if v, ok := args[k]; ok && v != nil {
@@ -292,6 +331,14 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 			}
 		}
 		return def
+	}
+	boolArg := func(k string) bool {
+		if v, ok := args[k]; ok {
+			if b, ok2 := v.(bool); ok2 {
+				return b
+			}
+		}
+		return false
 	}
 
 	switch name {
@@ -559,10 +606,155 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 				}
 			}
 		}
+		var changedPaths []string
+		for _, imp := range impacts {
+			changedPaths = append(changedPaths, imp.RelPath)
+		}
+		var affectedTests []store.AffectedTest
+		if len(changedPaths) > 0 {
+			if aff, aerr := s.Store.FindAffectedTests(proj, changedPaths); aerr == nil {
+				affectedTests = aff.Tests
+			}
+		}
 		return marshalCompact(map[string]any{
-			"project":       proj,
-			"changed_count": len(impacts),
-			"impacts":       impacts,
+			"project":        proj,
+			"changed_count":  len(impacts),
+			"impacts":        impacts,
+			"affected_tests": affectedTests,
+		}), false
+
+	case "axoloom_explore":
+		s.ensureFreshIndex(30 * time.Second)
+		query := strings.TrimSpace(strArg("query"))
+		if query == "" {
+			return "query is required", true
+		}
+		proj := strings.TrimSpace(strArg("project"))
+		budget := intArg("budget_tokens", 2200)
+		if budget < 600 {
+			budget = 600
+		}
+		force := boolArg("force")
+
+		ctxBudget := budget / 2
+		if ctxBudget < 800 {
+			ctxBudget = 800
+		}
+		pkt, err := s.Store.BuildContextPacket(query, proj, ctxBudget)
+		if err != nil {
+			return err.Error(), true
+		}
+
+		type exploredSnippet struct {
+			Symbol       string   `json:"symbol"`
+			Kind         string   `json:"kind"`
+			Project      string   `json:"project"`
+			Path         string   `json:"path"`
+			LineStart    int      `json:"line_start"`
+			LineEnd      int      `json:"line_end"`
+			Callers      []string `json:"callers,omitempty"`
+			RelatedTests []string `json:"related_tests,omitempty"`
+			Deduped      bool     `json:"deduped,omitempty"`
+			Code         string   `json:"code"`
+		}
+
+		var snippets []exploredSnippet
+		sourceBudgetChars := (budget - pkt.EstimatedTokens) * 4
+		if sourceBudgetChars < 2000 {
+			sourceBudgetChars = 2000
+		}
+		usedChars := 0
+		seenTarget := map[string]bool{}
+
+		for _, hit := range pkt.CodeSymbols {
+			if len(snippets) >= 4 || usedChars >= sourceBudgetChars {
+				break
+			}
+			if hit.Path == "" || seenTarget[hit.Path+"|"+hit.Name] {
+				continue
+			}
+			if hit.Kind == "file" && len(pkt.CodeSymbols) > 1 {
+				continue
+			}
+			allowed := false
+			for _, r := range s.repoRoots() {
+				if isSafeWithin(r, hit.Path) {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				continue
+			}
+			raw, rerr := os.ReadFile(hit.Path)
+			if rerr != nil {
+				continue
+			}
+			seenTarget[hit.Path+"|"+hit.Name] = true
+			allLines := strings.Split(string(raw), "\n")
+			start := hit.LineStart - 2
+			if start < 1 {
+				start = 1
+			}
+			end := hit.LineEnd + 2
+			if hit.LineEnd <= hit.LineStart {
+				end = min(len(allLines), start+35)
+			}
+			if end > len(allLines) {
+				end = len(allLines)
+			}
+			if end-start > 90 {
+				end = start + 90
+			}
+
+			sha := contentSHA12(raw)
+			spanKey := fmt.Sprintf("sym:%s:%d-%d", hit.Path, start, end)
+			deduped, ptr := s.checkAndMarkServed(spanKey, sha, hit.Name, start, end, 10, force)
+
+			var codeText string
+			if deduped {
+				codeText = ptr
+			} else {
+				var sb strings.Builder
+				for ln := start; ln <= end; ln++ {
+					sb.WriteString(fmt.Sprintf("%4d | %s\n", ln, allLines[ln-1]))
+				}
+				codeText = sb.String()
+			}
+			if usedChars+len(codeText) > sourceBudgetChars && len(snippets) > 0 {
+				break
+			}
+			usedChars += len(codeText)
+
+			var relTests []string
+			if br, berr := s.Store.BlastRadius(hit.Name); berr == nil {
+				relTests = br.RelatedTests
+				if len(relTests) > 4 {
+					relTests = relTests[:4]
+				}
+			}
+			snippets = append(snippets, exploredSnippet{
+				Symbol:       hit.Name,
+				Kind:         hit.Kind,
+				Project:      hit.Project,
+				Path:         hit.Path,
+				LineStart:    start,
+				LineEnd:      end,
+				Callers:      hit.Callers,
+				RelatedTests: relTests,
+				Deduped:      deduped,
+				Code:         codeText,
+			})
+		}
+
+		return marshalCompact(map[string]any{
+			"query":       query,
+			"project":     proj,
+			"guardrails":  pkt.Guardrails,
+			"notes":       pkt.Notes,
+			"code_source": snippets,
+			"symbols":     pkt.CodeSymbols,
+			"crawl":       pkt.Crawl,
 		}), false
 
 	case "axoloom_update_spec_status":
@@ -656,6 +848,11 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if maxChars > 0 && len(det.Content) > maxChars {
 			det.Content = det.Content[:maxChars] + "\n... [truncated; pass higher max_chars to read remainder]"
 		}
+		sha := contentSHA12(raw)
+		lineCnt := strings.Count(det.Content, "\n") + 1
+		if deduped, ptr := s.checkAndMarkServed("note:"+det.Path, sha, det.Title, 1, lineCnt, 12, boolArg("force")); deduped {
+			det.Content = ptr
+		}
 		return marshalCompact(det), false
 
 	case "axoloom_read_symbol":
@@ -712,9 +909,18 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if end-start > 160 {
 			end = start + 160
 		}
-		var snippet strings.Builder
-		for ln := start; ln <= end; ln++ {
-			snippet.WriteString(fmt.Sprintf("%4d | %s\n", ln, allLines[ln-1]))
+		sha := contentSHA12(raw)
+		spanKey := fmt.Sprintf("sym:%s:%d-%d", chosen.Path, start, end)
+		deduped, ptr := s.checkAndMarkServed(spanKey, sha, chosen.Name, start, end, 10, boolArg("force"))
+		var codeText string
+		if deduped {
+			codeText = ptr
+		} else {
+			var snippet strings.Builder
+			for ln := start; ln <= end; ln++ {
+				snippet.WriteString(fmt.Sprintf("%4d | %s\n", ln, allLines[ln-1]))
+			}
+			codeText = snippet.String()
 		}
 		callers := br.Callers
 		if len(callers) > 10 {
@@ -729,7 +935,8 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 			"line_end":      end,
 			"complexity":    chosen.Complexity,
 			"layer":         chosen.Layer,
-			"code":          snippet.String(),
+			"deduped":       deduped,
+			"code":          codeText,
 			"callers":       callers,
 			"related_tests": br.RelatedTests,
 			"linked_notes":  br.LinkedNotes,
@@ -774,6 +981,20 @@ func toolDefinitions() []map[string]any {
 				"type": "object",
 				"properties": map[string]any{
 					"project": map[string]any{"type": "string", "description": "Optional project filter."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_explore",
+			"description": "One-shot surgical codebase + vault explorer: returns line-numbered verbatim source of top relevant symbols, callers, related tests, linked Markdown notes, and permanent guardrails in a single call, with prove-it cross-call SHA deduplication.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"query"},
+				"properties": map[string]any{
+					"query":         map[string]any{"type": "string", "description": "Natural-language question, feature, bug, or symbol/file names."},
+					"project":       map[string]any{"type": "string", "description": "Optional project scope filter."},
+					"budget_tokens": map[string]any{"type": "integer", "description": "Max approximate token budget (default 2200)."},
+					"force":         map[string]any{"type": "boolean", "description": "Set true to re-emit verbatim source even if already delivered unchanged in this session."},
 				},
 			},
 		},
