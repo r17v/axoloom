@@ -253,3 +253,110 @@ func HandleCheckoutHTTP(id string) error {
 		t.Fatalf("expected axoloom_explore 3rd call after file edit to invalidate dedup and re-emit updated source, got err=%v: %s", isErr, exp3)
 	}
 }
+
+func TestV071ProjectIsolationRankingCompactMapAndDriftFilter(t *testing.T) {
+	tmp := t.TempDir()
+	vaultDir := filepath.Join(tmp, "vault")
+	alphaDir := filepath.Join(tmp, "alpha-svc")
+	betaDir := filepath.Join(tmp, "beta-svc")
+	for _, d := range []string{vaultDir, alphaDir, betaDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Note referencing a .css asset under app/ (must NOT trigger broken_synapses false positive)
+	note := "---\ntitle: Alpha Spec\nproject: alpha-svc\n---\n# Alpha Spec\nUI styles live in `app/theme/card.module.css` and `app/globals.css`.\nCalls `verifyAlphaPin`.\n"
+	_ = os.WriteFile(filepath.Join(vaultDir, "Alpha Spec.md"), []byte(note), 0o644)
+
+	alphaTS := `export function hashSecret(raw: string): string {
+  return "alpha:" + raw;
+}
+
+export async function verifyAlphaPin(
+  pin: string,
+): Promise<{ ok: boolean }> {
+  const digest = hashSecret(pin);
+  if (!digest) {
+    return { ok: false };
+  }
+  return { ok: true };
+}
+`
+	alphaTest := `import { hashSecret, verifyAlphaPin } from "./auth.ts";
+export function testAlpha() {
+  return verifyAlphaPin(hashSecret("1234"));
+}
+`
+	betaTS := `export function hashSecret(raw: string): string {
+  return "beta:" + raw;
+}
+`
+	betaTest := `import { hashSecret } from "./auth.ts";
+export function testBeta() {
+  return hashSecret("9999");
+}
+`
+	_ = os.WriteFile(filepath.Join(alphaDir, "auth.ts"), []byte(alphaTS), 0o644)
+	_ = os.WriteFile(filepath.Join(alphaDir, "alpha.test.ts"), []byte(alphaTest), 0o644)
+	_ = os.WriteFile(filepath.Join(betaDir, "auth.ts"), []byte(betaTS), 0o644)
+	_ = os.WriteFile(filepath.Join(betaDir, "beta.test.ts"), []byte(betaTest), 0o644)
+
+	st, err := store.Open(filepath.Join(tmp, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	_, _ = indexer.IndexVault(st, vaultDir)
+	_, _ = indexer.IndexCodeRepo(st, alphaDir)
+	_, _ = indexer.IndexCodeRepo(st, betaDir)
+	_ = st.ResolveEdges()
+	indexer.SynthesizeAllBlueprints(st, []string{alphaDir, betaDir})
+
+	srv := &mcp.Server{
+		Store:   st,
+		WorkDir: tmp,
+		Vault:   vaultDir,
+		Repos:   []string{alphaDir, betaDir},
+	}
+
+	// 1. Blast radius scoped to alpha-svc must NEVER leak beta-svc
+	brAlpha, isErr := srv.ExecuteTool("axoloom_blast_radius", map[string]any{"target": "hashSecret", "project": "alpha-svc"})
+	if isErr || !strings.Contains(brAlpha, "alpha-svc") || strings.Contains(brAlpha, "beta-svc") || strings.Contains(brAlpha, "beta.test.ts") {
+		t.Fatalf("expected project-isolated blast radius for alpha-svc, got err=%v: %s", isErr, brAlpha)
+	}
+
+	// 2. read_symbol on TypeScript function must return full body (including digest check), not just header
+	rs, isErr := srv.ExecuteTool("axoloom_read_symbol", map[string]any{"symbol": "verifyAlphaPin", "project": "alpha-svc"})
+	if isErr || !strings.Contains(rs, "const digest = hashSecret(pin)") || !strings.Contains(rs, "return { ok: true }") {
+		t.Fatalf("expected full TypeScript function body in read_symbol, got err=%v: %s", isErr, rs)
+	}
+
+	// 3. explore with multi-word natural query containing exact symbol must return verifyAlphaPin body & 0 beta leaks
+	exp, isErr := srv.ExecuteTool("axoloom_explore", map[string]any{
+		"query":         "verifyAlphaPin authorization pin check logic",
+		"project":       "alpha-svc",
+		"budget_tokens": 1500,
+	})
+	if isErr || !strings.Contains(exp, "const digest = hashSecret(pin)") || strings.Contains(exp, "beta-svc") {
+		t.Fatalf("expected explore to rank exact TS symbol first without cross-project leaks, got err=%v: %s", isErr, exp)
+	}
+
+	// 4. architecture_map defaults to compact mode
+	am, isErr := srv.ExecuteTool("axoloom_architecture_map", map[string]any{"project": "alpha-svc"})
+	if isErr || !strings.Contains(am, `"detail":"compact"`) || !strings.Contains(am, `"node_count"`) {
+		t.Fatalf("expected compact architecture_map by default, got err=%v: %s", isErr, am)
+	}
+
+	// 5. Drift report must NOT flag .css assets as broken_synapses
+	drift, err := st.ComputeDriftReport([]string{alphaDir}, "alpha-svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bs := range drift.BrokenSynapses {
+		if strings.HasSuffix(bs.Missing, ".css") {
+			t.Fatalf("unexpected .css false positive in broken_synapses: %+v", bs)
+		}
+	}
+}

@@ -105,7 +105,7 @@ func IndexCodeRepo(st *store.Store, repoRoot string) (int, error) {
 		if err != nil {
 			return nil
 		}
-		sum := sha256Hex(raw) + ":v4"
+		sum := sha256Hex(raw) + ":v5"
 		if prev, ok := st.FileHash(path); ok && prev == sum {
 			return nil
 		}
@@ -1170,7 +1170,186 @@ func parseDeepLightweight(project, absPath, relSlash, ext, content string, resol
 			}
 		}
 	}
+
+	// Compute real multi-line block end lines for all non-Go functions, methods, classes, and types
+	// so axoloom_read_symbol and axoloom_explore deliver full function bodies instead of 1-line headers.
+	for i := range nodes {
+		if (nodes[i].Kind == "function" || nodes[i].Kind == "type") && nodes[i].LineStart >= 1 && nodes[i].LineEnd <= nodes[i].LineStart {
+			nodes[i].LineEnd = computeSymbolBlockEnd(lines, nodes[i].LineStart-1, ext)
+		}
+	}
 	return nodes, edges
+}
+
+// computeSymbolBlockEnd estimates the closing 1-based line number of a function, method,
+// class, or type declaration across brace, indentation (Python), keyword (Ruby), and SQL languages.
+func computeSymbolBlockEnd(lines []string, startIdx int, ext string) int {
+	n := len(lines)
+	if startIdx < 0 || startIdx >= n {
+		return startIdx + 1
+	}
+	maxIdx := startIdx + 400
+	if maxIdx >= n {
+		maxIdx = n - 1
+	}
+
+	switch ext {
+	case ".py":
+		baseIndent := leadingIndentWidth(lines[startIdx])
+		lastBody := startIdx
+		for i := startIdx + 1; i <= maxIdx; i++ {
+			trimmed := strings.TrimSpace(lines[i])
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if leadingIndentWidth(lines[i]) <= baseIndent {
+				break
+			}
+			lastBody = i
+		}
+		return lastBody + 1
+
+	case ".rb":
+		depth := 1
+		for i := startIdx + 1; i <= maxIdx; i++ {
+			trimmed := strings.TrimSpace(lines[i])
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if strings.HasPrefix(trimmed, "def ") || strings.HasPrefix(trimmed, "class ") ||
+				strings.HasPrefix(trimmed, "module ") || strings.HasPrefix(trimmed, "if ") ||
+				strings.HasPrefix(trimmed, "unless ") || strings.HasPrefix(trimmed, "case ") ||
+				strings.HasPrefix(trimmed, "begin") || strings.HasSuffix(trimmed, " do") ||
+				strings.Contains(trimmed, " do |") {
+				depth++
+			}
+			if trimmed == "end" || strings.HasPrefix(trimmed, "end ") || strings.HasPrefix(trimmed, "end#") {
+				depth--
+				if depth <= 0 {
+					return i + 1
+				}
+			}
+		}
+		return startIdx + 1
+
+	case ".sql":
+		for i := startIdx; i <= maxIdx; i++ {
+			if strings.Contains(lines[i], ";") {
+				return i + 1
+			}
+		}
+		return startIdx + 1
+	}
+
+	// Brace-delimited languages (TS, JS, TSX, JSX, Dart, Rust, PHP, Java, Kotlin, Swift, C#, C/C++, Vue, Svelte, Astro, Terraform, Prisma)
+	braceDepth := 0
+	parenDepth := 0
+	openedBrace := false
+	inBlockComment := false
+	inTemplate := false
+	var templateExprDepths []int
+
+	for i := startIdx; i <= maxIdx; i++ {
+		raw := lines[i]
+		inSingle := false
+		inDouble := false
+		escaped := false
+
+		for j := 0; j < len(raw); j++ {
+			ch := raw[j]
+			if escaped {
+				escaped = false
+				continue
+			}
+			if inBlockComment {
+				if ch == '*' && j+1 < len(raw) && raw[j+1] == '/' {
+					inBlockComment = false
+					j++
+				}
+				continue
+			}
+			if inSingle {
+				if ch == '\\' {
+					escaped = true
+				} else if ch == '\'' {
+					inSingle = false
+				}
+				continue
+			}
+			if inDouble {
+				if ch == '\\' {
+					escaped = true
+				} else if ch == '"' {
+					inDouble = false
+				}
+				continue
+			}
+			if inTemplate {
+				if ch == '\\' {
+					escaped = true
+				} else if ch == '$' && j+1 < len(raw) && raw[j+1] == '{' {
+					// Enter nested `${...}` expression inside template literal (e.g. nested sql`...`)
+					templateExprDepths = append(templateExprDepths, braceDepth)
+					braceDepth++
+					inTemplate = false
+					j++
+				} else if ch == '`' {
+					inTemplate = false
+				}
+				continue
+			}
+			if ch == '/' && j+1 < len(raw) {
+				if raw[j+1] == '/' {
+					break
+				}
+				if raw[j+1] == '*' {
+					inBlockComment = true
+					j++
+					continue
+				}
+			}
+			switch ch {
+			case '\'':
+				inSingle = true
+			case '"':
+				inDouble = true
+			case '`':
+				inTemplate = true
+			case '(':
+				parenDepth++
+			case ')':
+				if parenDepth > 0 {
+					parenDepth--
+				}
+			case '{':
+				braceDepth++
+				openedBrace = true
+			case '}':
+				if braceDepth > 0 {
+					braceDepth--
+				}
+				if len(templateExprDepths) > 0 && braceDepth == templateExprDepths[len(templateExprDepths)-1] {
+					templateExprDepths = templateExprDepths[:len(templateExprDepths)-1]
+					inTemplate = true
+				}
+			}
+		}
+
+		trimmed := strings.TrimSpace(raw)
+		// Single-line or multi-line non-brace statement (e.g. `export type X = A | B;` or `const f = (x) => x + 1;`)
+		if !openedBrace && parenDepth == 0 && strings.HasSuffix(trimmed, ";") {
+			return i + 1
+		}
+		// Ignore type-annotation braces inside multi-line signatures like `): Promise<{\n  ok: boolean;\n}> {`
+		if openedBrace && braceDepth == 0 && parenDepth == 0 {
+			if strings.HasSuffix(trimmed, ">") || strings.HasSuffix(trimmed, "|") || strings.HasSuffix(trimmed, "&") || strings.HasSuffix(trimmed, ",") {
+				openedBrace = false
+				continue
+			}
+			return i + 1
+		}
+	}
+	return startIdx + 1
 }
 
 func inferFileBasedRoute(relSlash, ext string) string {

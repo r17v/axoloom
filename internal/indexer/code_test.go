@@ -327,3 +327,106 @@ func TestImportAliasResolverCyclesAffectedAndExtraLanguages(t *testing.T) {
 		t.Fatalf("expected app.test.ts in affected tests, got %+v", aff.Tests)
 	}
 }
+
+func TestV071BlockEndLinesAndBlueprintFlows(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "ledger-app")
+	if err := os.MkdirAll(filepath.Join(repo, "server"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// TypeScript function with multi-line Promise<{ ... }> return type and nested sql`...` template literals
+	tsSrc := `import { sql } from "./db.ts";
+
+export async function verifyLedgerToken(
+  tenantId: string | null,
+  token: string,
+): Promise<{ ok: boolean; reason?: string }> {
+  const clean = token.trim();
+  if (!clean) {
+    return { ok: false, reason: "empty" };
+  }
+  const rows = await sql` + "`" + `
+    SELECT id FROM ledger_tokens
+    WHERE status = 'active'
+      ${tenantId ? sql` + "`" + `AND tenant_id = ${tenantId}` + "`" + ` : sql` + "`" + `` + "`" + `}
+  ` + "`" + `;
+  if (rows.length === 0) {
+    return { ok: false, reason: "missing" };
+  }
+  return { ok: true };
+}
+
+export async function handleLedgerRoute(req: any) {
+  return verifyLedgerToken(req.tenantId, req.token);
+}
+`
+	pySrc := `def compute_tax_cents(subtotal: int, rate_bps: int) -> int:
+    if subtotal <= 0:
+        return 0
+    tax = (subtotal * rate_bps) // 10000
+    return tax
+
+def next_fn():
+    return 1
+`
+	sqlSrc := `CREATE TABLE ledger_tokens (
+  id uuid PRIMARY KEY,
+  tenant_id uuid NOT NULL,
+  status text NOT NULL
+);
+`
+	_ = os.WriteFile(filepath.Join(repo, "server", "auth.ts"), []byte(tsSrc), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "server", "tax.py"), []byte(pySrc), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "server", "schema.sql"), []byte(sqlSrc), 0o644)
+
+	st, err := store.Open(filepath.Join(tmp, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, err := indexer.IndexCodeRepo(st, repo); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResolveEdges(); err != nil {
+		t.Fatal(err)
+	}
+	if err := indexer.SynthesizeProjectBlueprint(st, "ledger-app", repo); err != nil {
+		t.Fatal(err)
+	}
+
+	nodes, _, err := st.ProjectNodesAndEdges("ledger-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]store.Node{}
+	for _, n := range nodes {
+		if n.Kind == "function" {
+			byName[n.Name] = n
+		}
+	}
+
+	tsFn := byName["verifyLedgerToken"]
+	if tsFn.LineStart != 3 || tsFn.LineEnd < 18 {
+		t.Fatalf("expected verifyLedgerToken lines 3..19, got %d..%d", tsFn.LineStart, tsFn.LineEnd)
+	}
+	pyFn := byName["compute_tax_cents"]
+	if pyFn.LineStart != 1 || pyFn.LineEnd != 5 {
+		t.Fatalf("expected compute_tax_cents lines 1..5, got %d..%d", pyFn.LineStart, pyFn.LineEnd)
+	}
+
+	_, tours, err := st.ListBlueprint("ledger-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasFlow := false
+	for _, tour := range tours {
+		if len(tour.NodeIDs) >= 3 && tour.Title != "" && len(tour.Title) > 5 && tour.Title[:5] == "Flow:" {
+			hasFlow = true
+		}
+	}
+	if !hasFlow {
+		t.Fatalf("expected synthesized Blueprint Flow tour with >=3 nodes, got %+v", tours)
+	}
+}

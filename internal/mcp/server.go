@@ -492,7 +492,8 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if target == "" {
 			return "target is required", true
 		}
-		rep, err := s.Store.BlastRadius(target)
+		proj := strArg("project")
+		rep, err := s.Store.BlastRadiusScoped(target, proj)
 		if err != nil {
 			return err.Error(), true
 		}
@@ -546,14 +547,80 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 	case "axoloom_architecture_map":
 		s.ensureFreshIndex(30 * time.Second)
 		proj := strArg("project")
+		detail := strings.ToLower(strings.TrimSpace(strArg("detail")))
 		layers, tours, err := s.Store.ListBlueprint(proj)
 		if err != nil {
 			return err.Error(), true
 		}
+		if detail == "full" {
+			resp := map[string]any{
+				"project": proj,
+				"layers":  layers,
+				"tours":   tours,
+			}
+			if strings.TrimSpace(proj) != "" {
+				if onboard, oerr := s.Store.BuildProjectOnboarding(proj); oerr == nil {
+					resp["onboarding"] = onboard
+				}
+			}
+			return marshalCompact(resp), false
+		}
+		// Default compact mode (<= 1,500 tokens): layer counts + sample symbols + full execution walkthroughs
+		type compactLayer struct {
+			Name        string   `json:"name"`
+			Project     string   `json:"project,omitempty"`
+			Description string   `json:"description"`
+			NodeCount   int      `json:"node_count"`
+			SampleNodes []string `json:"sample_nodes,omitempty"`
+		}
+		compactLayers := make([]compactLayer, 0, len(layers))
+		for _, l := range layers {
+			samples := make([]string, 0, 8)
+			for _, nid := range l.NodeIDs {
+				if len(samples) >= 8 {
+					break
+				}
+				// Shorten "kind:project:path:name:line" -> "path:name" or note basename
+				parts := strings.Split(nid, ":")
+				switch {
+				case len(parts) >= 4:
+					samples = append(samples, filepath.Base(parts[2])+":"+parts[3])
+				case len(parts) == 3:
+					samples = append(samples, parts[2])
+				case len(parts) == 2:
+					samples = append(samples, filepath.Base(parts[1]))
+				default:
+					samples = append(samples, nid)
+				}
+			}
+			compactLayers = append(compactLayers, compactLayer{
+				Name:        l.Name,
+				Project:     l.Project,
+				Description: l.Description,
+				NodeCount:   len(l.NodeIDs),
+				SampleNodes: samples,
+			})
+		}
+		type compactTour struct {
+			Order       int    `json:"order"`
+			Title       string `json:"title"`
+			Description string `json:"description"`
+			StepCount   int    `json:"step_count"`
+		}
+		compactTours := make([]compactTour, 0, len(tours))
+		for _, t := range tours {
+			compactTours = append(compactTours, compactTour{
+				Order:       t.Order,
+				Title:       t.Title,
+				Description: t.Description,
+				StepCount:   len(t.NodeIDs),
+			})
+		}
 		resp := map[string]any{
 			"project": proj,
-			"layers":  layers,
-			"tours":   tours,
+			"detail":  "compact",
+			"layers":  compactLayers,
+			"tours":   compactTours,
 		}
 		if strings.TrimSpace(proj) != "" {
 			if onboard, oerr := s.Store.BuildProjectOnboarding(proj); oerr == nil {
@@ -581,7 +648,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 				continue
 			}
 			for _, ch := range st.Changes {
-				br, _ := s.Store.BlastRadius(ch.RelPath)
+				br, _ := s.Store.BlastRadiusScoped(ch.RelPath, st.Name)
 				var syms []string
 				for _, m := range br.MatchedNodes {
 					if m.Kind != "file" && len(syms) < 8 {
@@ -666,14 +733,26 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		usedChars := 0
 		seenTarget := map[string]bool{}
 
-		for _, hit := range pkt.CodeSymbols {
+		// Prioritize exact/direct function, type, and endpoint hits over table/file hits
+		orderedHits := make([]store.CodeHit, 0, len(pkt.CodeSymbols))
+		var secondaryHits []store.CodeHit
+		for _, h := range pkt.CodeSymbols {
+			if h.Kind == "function" || h.Kind == "type" || h.Kind == "endpoint" {
+				orderedHits = append(orderedHits, h)
+			} else {
+				secondaryHits = append(secondaryHits, h)
+			}
+		}
+		orderedHits = append(orderedHits, secondaryHits...)
+
+		for _, hit := range orderedHits {
 			if len(snippets) >= 4 || usedChars >= sourceBudgetChars {
 				break
 			}
 			if hit.Path == "" || seenTarget[hit.Path+"|"+hit.Name] {
 				continue
 			}
-			if hit.Kind == "file" && len(pkt.CodeSymbols) > 1 {
+			if hit.Kind == "file" && len(orderedHits) > 1 {
 				continue
 			}
 			allowed := false
@@ -703,8 +782,12 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 			if end > len(allLines) {
 				end = len(allLines)
 			}
-			if end-start > 90 {
-				end = start + 90
+			maxSpan := 90
+			if len(snippets) == 0 && strings.Contains(hit.Via, "exact symbol match") {
+				maxSpan = 130
+			}
+			if end-start > maxSpan {
+				end = start + maxSpan
 			}
 
 			sha := contentSHA12(raw)
@@ -727,7 +810,11 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 			usedChars += len(codeText)
 
 			var relTests []string
-			if br, berr := s.Store.BlastRadius(hit.Name); berr == nil {
+			scopeProj := proj
+			if scopeProj == "" {
+				scopeProj = hit.Project
+			}
+			if br, berr := s.Store.BlastRadiusScoped(hit.Name, scopeProj); berr == nil {
 				relTests = br.RelatedTests
 				if len(relTests) > 4 {
 					relTests = relTests[:4]
@@ -869,7 +956,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if ctxLines > 40 {
 			ctxLines = 40
 		}
-		br, err := s.Store.BlastRadius(sym)
+		br, err := s.Store.BlastRadiusScoped(sym, proj)
 		if err != nil || len(br.MatchedNodes) == 0 {
 			return fmt.Sprintf("symbol %q not found in AST index", sym), true
 		}
@@ -900,8 +987,8 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 			start = 1
 		}
 		end := chosen.LineEnd + ctxLines
-		if chosen.LineEnd <= 0 {
-			end = min(len(allLines), start+60)
+		if chosen.LineEnd <= chosen.LineStart {
+			end = min(len(allLines), start+45)
 		}
 		if end > len(allLines) {
 			end = len(allLines)
@@ -1018,7 +1105,8 @@ func toolDefinitions() []map[string]any {
 				"type":     "object",
 				"required": []string{"target"},
 				"properties": map[string]any{
-					"target": map[string]any{"type": "string", "description": "Function name, type name, SQL table, or file path."},
+					"target":  map[string]any{"type": "string", "description": "Function name, type name, SQL table, or file path."},
+					"project": map[string]any{"type": "string", "description": "Optional project scope filter to prevent cross-project matches on shared symbol names."},
 				},
 			},
 		},
@@ -1063,6 +1151,7 @@ func toolDefinitions() []map[string]any {
 				"type": "object",
 				"properties": map[string]any{
 					"project": map[string]any{"type": "string", "description": "Optional project filter."},
+					"detail":  map[string]any{"type": "string", "description": "Output verbosity: 'compact' (default, <= 1,500 tokens) or 'full' (all node IDs)."},
 				},
 			},
 		},

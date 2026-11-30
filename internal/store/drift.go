@@ -112,10 +112,19 @@ func isLikelySourcePathRef(tok string) bool {
 	case "example", "sample", "foo", "bar", "your_file", "filename":
 		return false
 	}
-	for _, validExt := range []string{".go", ".ts", ".tsx", ".js", ".jsx", ".py", ".sql", ".dart", ".prisma"} {
+	for _, validExt := range []string{
+		".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".astro", ".vue", ".svelte",
+		".py", ".sql", ".dart", ".prisma", ".php", ".rs", ".swift", ".kt", ".java",
+		".rb", ".cs", ".c", ".h", ".cpp", ".cc", ".hpp", ".tf",
+	} {
 		if ext == validExt {
 			return true
 		}
+	}
+	// Non-code assets/configs (.css, .png, .json, .md, .env, .sh, etc.) are intentionally not AST-indexed
+	// and must not trigger broken_synapses false positives just because they live under app/ or src/.
+	if ext != "" {
+		return false
 	}
 	for _, seg := range []string{"internal/", "cmd/", "src/", "pkg/", "app/", "migrations/"} {
 		if strings.HasPrefix(lower, seg) || strings.Contains(lower, "/"+seg) {

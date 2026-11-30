@@ -39,6 +39,7 @@ func SynthesizeProjectBlueprint(st *store.Store, project, repoRoot string) error
 	queriesTableSrc := map[string]bool{}
 	providesEndpointSrc := map[string]bool{}
 	outAdj := map[string][]store.Edge{}
+	inProviders := map[string][]string{}
 	nodeMap := map[string]store.Node{}
 
 	for _, n := range nodes {
@@ -51,6 +52,9 @@ func SynthesizeProjectBlueprint(st *store.Store, project, repoRoot string) error
 		}
 		if e.Rel == "provides_endpoint" {
 			providesEndpointSrc[e.SrcID] = true
+			if e.DstID != "" {
+				inProviders[e.DstID] = append(inProviders[e.DstID], e.SrcID)
+			}
 		}
 	}
 
@@ -108,7 +112,8 @@ func SynthesizeProjectBlueprint(st *store.Store, project, repoRoot string) error
 		stepOrder++
 	}
 
-	// Step 2+: Trace up to 4 real execution flows from Endpoints or Entry Functions down to SQL tables / callees
+	// Step 2+: Trace up to 4 real execution flows from Endpoints (via their providing handlers)
+	// and high-connectivity L2/L3 entry functions down to domain services and SQL tables.
 	var entrySeeds []store.Node
 	for _, n := range nodes {
 		if strings.HasPrefix(n.ID, "ua:") {
@@ -118,45 +123,105 @@ func SynthesizeProjectBlueprint(st *store.Store, project, repoRoot string) error
 			entrySeeds = append(entrySeeds, n)
 		}
 	}
-	if len(entrySeeds) == 0 {
-		for _, id := range buckets[1].ids {
-			if n, ok := nodeMap[id]; ok && n.Kind == "function" {
-				entrySeeds = append(entrySeeds, n)
-			}
-		}
-	}
 
 	maxFlows := 4
 	flowsAdded := 0
 	seenLead := map[string]bool{}
-	for _, seed := range entrySeeds {
-		if flowsAdded >= maxFlows {
-			break
+	addFlow := func(leadName string, chain []string) {
+		if len(chain) < 2 || seenLead[leadName] || flowsAdded >= maxFlows {
+			return
 		}
-		if seenLead[seed.Name] {
-			continue
-		}
-		chain := traceExecutionChain(seed.ID, nodeMap, outAdj, 6)
-		if len(chain) < 2 {
-			continue
-		}
-		seenLead[seed.Name] = true
+		seenLead[leadName] = true
 		names := make([]string, 0, len(chain))
 		for _, cid := range chain {
 			if cn, ok := nodeMap[cid]; ok {
 				names = append(names, cn.Name)
 			}
 		}
+		if len(names) < 2 {
+			return
+		}
 		tourRecs = append(tourRecs, store.TourStep{
 			ID:          fmt.Sprintf("syn:tour:%s:%d", project, stepOrder),
 			Project:     project,
 			Order:       stepOrder,
-			Title:       fmt.Sprintf("Flow: %s", seed.Name),
+			Title:       fmt.Sprintf("Flow: %s", leadName),
 			Description: strings.Join(names, " -> "),
 			NodeIDs:     chain,
 		})
 		stepOrder++
 		flowsAdded++
+	}
+
+	// Pass A: Endpoint -> Providing Function -> Callees / SQL Tables
+	for _, seed := range entrySeeds {
+		if flowsAdded >= maxFlows {
+			break
+		}
+		chain := traceExecutionChain(seed.ID, nodeMap, outAdj, 6)
+		if len(chain) < 2 {
+			for _, provID := range inProviders[seed.ID] {
+				prov, ok := nodeMap[provID]
+				if !ok || prov.Kind == "file" || isTestFileOrSymbol(strings.ToLower(filepath.ToSlash(prov.Path)), strings.ToLower(prov.Name)) {
+					continue
+				}
+				sub := traceExecutionChain(provID, nodeMap, outAdj, 5)
+				if len(sub) >= 2 {
+					chain = append([]string{seed.ID}, sub...)
+					break
+				}
+			}
+		}
+		if len(chain) >= 3 {
+			addFlow(seed.Name, chain)
+		}
+	}
+
+	// Pass B: Top entry handlers & orchestrator functions (L2 then L3) sorted by outgoing call/SQL degree
+	if flowsAdded < maxFlows {
+		type fnCandidate struct {
+			node store.Node
+			deg  int
+		}
+		var cands []fnCandidate
+		for _, tierIdx := range []int{1, 2} {
+			for _, id := range buckets[tierIdx].ids {
+				n, ok := nodeMap[id]
+				if !ok || n.Kind != "function" {
+					continue
+				}
+				deg := 0
+				for _, e := range outAdj[id] {
+					if e.DstID != "" && (e.Rel == "calls" || e.Rel == "queries_table" || e.Rel == "calls_endpoint") {
+						if _, ok := nodeMap[e.DstID]; ok {
+							deg++
+						}
+					}
+				}
+				if deg > 0 {
+					cands = append(cands, fnCandidate{node: n, deg: deg})
+				}
+			}
+		}
+		// Simple deterministic selection of highest-degree functions first
+		for i := 0; i < len(cands); i++ {
+			best := i
+			for j := i + 1; j < len(cands); j++ {
+				if cands[j].deg > cands[best].deg {
+					best = j
+				}
+			}
+			cands[i], cands[best] = cands[best], cands[i]
+		}
+		for _, c := range cands {
+			if flowsAdded >= maxFlows {
+				break
+			}
+			chain := traceExecutionChain(c.node.ID, nodeMap, outAdj, 6)
+			if len(chain) >= 3 {
+				addFlow(c.node.Name, chain)
+			}
+		}
 	}
 
 	// Final Step: Verification & Persistence Layer summary

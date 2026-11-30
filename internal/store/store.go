@@ -663,14 +663,59 @@ func (s *Store) ListGuardrails(project string, limit int) ([]Guardrail, error) {
 
 var ftsTokenRe = regexp.MustCompile(`[A-Za-z0-9_]{2,}`)
 
+func splitIdentifierSubtokens(tok string) []string {
+	var out []string
+	lowerFull := strings.ToLower(tok)
+	for _, seg := range strings.Split(tok, "_") {
+		if len(seg) < 2 {
+			continue
+		}
+		start := 0
+		for i := 1; i < len(seg); i++ {
+			prev := seg[i-1]
+			curr := seg[i]
+			nextLower := i+1 < len(seg) && seg[i+1] >= 'a' && seg[i+1] <= 'z'
+			isUpper := curr >= 'A' && curr <= 'Z'
+			prevLowerOrDigit := (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9')
+			prevUpper := prev >= 'A' && prev <= 'Z'
+			if isUpper && (prevLowerOrDigit || (prevUpper && nextLower)) {
+				part := strings.ToLower(seg[start:i])
+				if len(part) >= 3 && part != lowerFull {
+					out = append(out, part)
+				}
+				start = i
+			}
+		}
+		if start < len(seg) {
+			part := strings.ToLower(seg[start:])
+			if len(part) >= 3 && part != lowerFull {
+				out = append(out, part)
+			}
+		}
+	}
+	return out
+}
+
 func buildFTSQuery(raw string) string {
 	tokens := ftsTokenRe.FindAllString(raw, 12)
 	if len(tokens) == 0 {
 		return ""
 	}
-	parts := make([]string, 0, len(tokens))
+	seen := map[string]bool{}
+	parts := make([]string, 0, len(tokens)*2)
+	addTok := func(t string) {
+		lt := strings.ToLower(t)
+		if lt == "" || seen[lt] {
+			return
+		}
+		seen[lt] = true
+		parts = append(parts, fmt.Sprintf(`"%s"*`, lt))
+	}
 	for _, t := range tokens {
-		parts = append(parts, fmt.Sprintf(`"%s"*`, strings.ToLower(t)))
+		addTok(t)
+		for _, sub := range splitIdentifierSubtokens(t) {
+			addTok(sub)
+		}
 	}
 	return strings.Join(parts, " OR ")
 }
@@ -727,7 +772,55 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 	activated := map[string]*activationState{}
 	var frontier []string
 
-	// Hop 0: FTS5 BM25 Seed Neurons (Notes + Code/UA Symbols)
+	// Hop 0a: Direct Exact Symbol Match (highest priority so exact functions/types asked by name
+	// are never buried beneath generic Markdown notes or high-degree tables during spreading activation).
+	directTokens := ftsTokenRe.FindAllString(query, 12)
+	seenDirect := map[string]bool{}
+	for _, tok := range directTokens {
+		if len(tok) < 4 {
+			continue
+		}
+		lt := strings.ToLower(tok)
+		if seenDirect[lt] {
+			continue
+		}
+		seenDirect[lt] = true
+		dSQL := `
+			SELECT id, kind, name, title, project, path, line_start, line_end, summary, body, complexity, layer, status
+			FROM nodes
+			WHERE kind IN ('function', 'type', 'endpoint', 'table')
+			  AND name = ? COLLATE NOCASE
+		`
+		dArgs := []any{tok}
+		if strings.TrimSpace(project) != "" {
+			dSQL += ` AND project LIKE ? COLLATE NOCASE`
+			dArgs = append(dArgs, "%"+project+"%")
+		}
+		dSQL += ` ORDER BY CASE WHEN kind = 'function' THEN 0 WHEN kind = 'endpoint' THEN 1 WHEN kind = 'type' THEN 2 ELSE 3 END LIMIT 4`
+		if drows, derr := s.db.Query(dSQL, dArgs...); derr == nil {
+			for drows.Next() {
+				var n Node
+				if drows.Scan(&n.ID, &n.Kind, &n.Name, &n.Title, &n.Project, &n.Path, &n.LineStart, &n.LineEnd, &n.Summary, &n.Body, &n.Complexity, &n.Layer, &n.Status) == nil {
+					if _, exists := activated[n.ID]; !exists {
+						baseScore := 2.60
+						if n.Kind == "table" {
+							baseScore = 1.90
+						}
+						activated[n.ID] = &activationState{
+							node:  n,
+							score: baseScore,
+							hop:   0,
+							via:   "exact symbol match",
+						}
+						frontier = append(frontier, n.ID)
+					}
+				}
+			}
+			drows.Close()
+		}
+	}
+
+	// Hop 0b: FTS5 BM25 Seed Neurons (Notes + Code/UA Symbols)
 	seedSpecs := []struct {
 		kindCond string
 		limit    int
@@ -775,6 +868,58 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 		rows.Close()
 	}
 
+	// Hop 0c: Substring fallback for CamelCase / snake_case queries when FTS5 yields no code symbols
+	hasCodeSeed := false
+	for _, st := range activated {
+		if st.node.Kind != "note" && st.node.Kind != "article" && st.node.Kind != "topic" {
+			hasCodeSeed = true
+			break
+		}
+	}
+	if !hasCodeSeed {
+		subTokens := append([]string{}, directTokens...)
+		for _, tok := range directTokens {
+			subTokens = append(subTokens, splitIdentifierSubtokens(tok)...)
+		}
+		for _, tok := range subTokens {
+			if len(tok) < 4 {
+				continue
+			}
+			fSQL := `
+				SELECT id, kind, name, title, project, path, line_start, line_end, summary, body, complexity, layer, status
+				FROM nodes
+				WHERE kind IN ('function', 'endpoint', 'type', 'table')
+				  AND name LIKE '%' || ? || '%' COLLATE NOCASE
+			`
+			fArgs := []any{tok}
+			if strings.TrimSpace(project) != "" {
+				fSQL += ` AND project LIKE ? COLLATE NOCASE`
+				fArgs = append(fArgs, "%"+project+"%")
+			}
+			fSQL += ` ORDER BY CASE WHEN kind = 'function' THEN 0 WHEN kind = 'endpoint' THEN 1 WHEN kind = 'type' THEN 2 ELSE 3 END, LENGTH(name) ASC LIMIT 6`
+			if frows, ferr := s.db.Query(fSQL, fArgs...); ferr == nil {
+				for frows.Next() {
+					var n Node
+					if frows.Scan(&n.ID, &n.Kind, &n.Name, &n.Title, &n.Project, &n.Path, &n.LineStart, &n.LineEnd, &n.Summary, &n.Body, &n.Complexity, &n.Layer, &n.Status) == nil {
+						if _, exists := activated[n.ID]; !exists {
+							activated[n.ID] = &activationState{
+								node:  n,
+								score: 1.35,
+								hop:   0,
+								via:   "symbol substring match",
+							}
+							frontier = append(frontier, n.ID)
+						}
+					}
+				}
+				frows.Close()
+			}
+			if len(activated) >= 8 {
+				break
+			}
+		}
+	}
+
 	pkt.Crawl.SeedNodes = len(frontier)
 	maxHopReached := 0
 	synapseCount := 0
@@ -814,6 +959,9 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 						}
 						if existing, ok := activated[nb.ID]; ok {
 							existing.score += propScore * 0.35
+							if existing.hop > 0 && existing.score > 1.85 {
+								existing.score = 1.85
+							}
 						} else if len(activated) < 72 {
 							activated[nb.ID] = &activationState{
 								node:  nb,
@@ -854,6 +1002,9 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 							propScore := cur.score * decayPerHop * maxFloat(w, 0.55)
 							if existing, ok := activated[nb.ID]; ok {
 								existing.score += propScore * 0.3
+								if existing.hop > 0 && existing.score > 1.85 {
+									existing.score = 1.85
+								}
 							} else if len(activated) < 72 {
 								activated[nb.ID] = &activationState{
 									node:  nb,
@@ -883,6 +1034,11 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 		ranked = append(ranked, st)
 	}
 	sort.Slice(ranked, func(i, j int) bool {
+		iExact := ranked[i].via == "exact symbol match"
+		jExact := ranked[j].via == "exact symbol match"
+		if iExact != jExact {
+			return iExact
+		}
 		if ranked[i].score != ranked[j].score {
 			return ranked[i].score > ranked[j].score
 		}
@@ -980,43 +1136,64 @@ func maxFloat(a, b float64) float64 {
 }
 
 func (s *Store) BlastRadius(target string) (BlastReport, error) {
+	return s.BlastRadiusScoped(target, "")
+}
+
+// BlastRadiusScoped traces upstream callers, importers, related unit tests, and linked notes
+// for a symbol or file path, optionally locked to a single project scope to prevent cross-project leakage.
+func (s *Store) BlastRadiusScoped(target, project string) (BlastReport, error) {
 	rep := BlastReport{Target: target}
 	q := strings.TrimSpace(target)
 	if q == "" {
 		return rep, nil
 	}
+	proj := strings.TrimSpace(project)
 
-	rows, err := s.db.Query(`
+	mSQL := `
 		SELECT id, kind, name, title, project, path, line_start, line_end, summary, complexity, layer
 		FROM nodes
-		WHERE name = ? COLLATE NOCASE
+		WHERE (name = ? COLLATE NOCASE
 		   OR path LIKE '%' || ?
-		   OR title = ? COLLATE NOCASE
-		LIMIT 12
-	`, q, q, q)
+		   OR title = ? COLLATE NOCASE)
+	`
+	mArgs := []any{q, q, q}
+	if proj != "" {
+		mSQL += ` AND project LIKE ? COLLATE NOCASE`
+		mArgs = append(mArgs, "%"+proj+"%")
+	}
+	mSQL += ` ORDER BY CASE WHEN kind = 'function' THEN 0 WHEN kind = 'type' THEN 1 WHEN kind = 'endpoint' THEN 2 WHEN kind = 'table' THEN 3 ELSE 4 END LIMIT 12`
+
+	rows, err := s.db.Query(mSQL, mArgs...)
 	if err != nil {
 		return rep, err
 	}
 	var names []string
 	var ids []string
+	var nodeProjs []string
 	for rows.Next() {
 		var n Node
 		if err := rows.Scan(&n.ID, &n.Kind, &n.Name, &n.Title, &n.Project, &n.Path, &n.LineStart, &n.LineEnd, &n.Summary, &n.Complexity, &n.Layer); err == nil {
 			rep.MatchedNodes = append(rep.MatchedNodes, n)
 			names = append(names, n.Name)
 			ids = append(ids, n.ID)
+			nodeProjs = append(nodeProjs, n.Project)
 		}
 	}
 	rows.Close()
 	// Fallback to case-insensitive substring symbol match when exact match finds nothing
 	if len(rep.MatchedNodes) == 0 && len(q) >= 3 {
-		frows, ferr := s.db.Query(`
+		fSQL := `
 			SELECT id, kind, name, title, project, path, line_start, line_end, summary, complexity, layer
 			FROM nodes
 			WHERE kind != 'concept' AND (name LIKE '%' || ? || '%' COLLATE NOCASE OR title LIKE '%' || ? || '%' COLLATE NOCASE)
-			ORDER BY CASE WHEN kind = 'file' THEN 1 ELSE 0 END, LENGTH(name) ASC
-			LIMIT 8
-		`, q, q)
+		`
+		fArgs := []any{q, q}
+		if proj != "" {
+			fSQL += ` AND project LIKE ? COLLATE NOCASE`
+			fArgs = append(fArgs, "%"+proj+"%")
+		}
+		fSQL += ` ORDER BY CASE WHEN kind = 'file' THEN 1 ELSE 0 END, LENGTH(name) ASC LIMIT 8`
+		frows, ferr := s.db.Query(fSQL, fArgs...)
 		if ferr == nil {
 			for frows.Next() {
 				var n Node
@@ -1024,6 +1201,7 @@ func (s *Store) BlastRadius(target string) (BlastReport, error) {
 					rep.MatchedNodes = append(rep.MatchedNodes, n)
 					names = append(names, n.Name)
 					ids = append(ids, n.ID)
+					nodeProjs = append(nodeProjs, n.Project)
 				}
 			}
 			frows.Close()
@@ -1040,25 +1218,45 @@ func (s *Store) BlastRadius(target string) (BlastReport, error) {
 
 	for i, nm := range names {
 		var targetID string
+		var targetProj string
 		if i < len(ids) {
 			targetID = ids[i]
 		}
-		erows, err := s.db.Query(`
+		if proj != "" {
+			targetProj = proj
+		} else if i < len(nodeProjs) && nodeProjs[i] != "" {
+			targetProj = nodeProjs[i]
+		}
+		isFileLike := strings.Contains(nm, ".") || strings.Contains(nm, "/")
+		eSQL := `
 			SELECT n.id, n.kind, n.name, n.project, n.path, e.line, e.rel, n.title, n.summary
 			FROM edges e
 			JOIN nodes n ON n.id = e.src_id
-			WHERE e.dst_name = ? COLLATE NOCASE
-			   OR (? != '' AND e.dst_id = ?)
-			   OR e.dst_name LIKE '%' || ?
-			LIMIT 50
-		`, nm, targetID, targetID, nm)
+			WHERE (
+				e.dst_name = ? COLLATE NOCASE
+				OR (? != '' AND e.dst_id = ?)
+				OR (? = 1 AND e.dst_name LIKE '%/' || ?)
+			)
+		`
+		fileFlag := 0
+		if isFileLike {
+			fileFlag = 1
+		}
+		eArgs := []any{nm, targetID, targetID, fileFlag, nm}
+		if targetProj != "" {
+			eSQL += ` AND (n.project LIKE ? COLLATE NOCASE OR (n.kind = 'note' AND e.dst_id = ? AND ? != ''))`
+			eArgs = append(eArgs, "%"+targetProj+"%", targetID, targetID)
+		}
+		eSQL += ` LIMIT 50`
+
+		erows, err := s.db.Query(eSQL, eArgs...)
 		if err != nil {
 			continue
 		}
 		for erows.Next() {
-			var id, kind, sname, proj, p, rel, title, summary string
+			var id, kind, sname, srcProj, p, rel, title, summary string
 			var line int
-			if err := erows.Scan(&id, &kind, &sname, &proj, &p, &line, &rel, &title, &summary); err != nil {
+			if err := erows.Scan(&id, &kind, &sname, &srcProj, &p, &line, &rel, &title, &summary); err != nil {
 				continue
 			}
 			if isTestPath(p) && !seenTests[p] {
@@ -1072,7 +1270,7 @@ func (s *Store) BlastRadius(target string) (BlastReport, error) {
 					rep.LinkedNotes = append(rep.LinkedNotes, NoteHit{
 						ID:      id,
 						Title:   title,
-						Project: proj,
+						Project: srcProj,
 						Path:    p,
 						Summary: summary,
 					})
@@ -1090,7 +1288,7 @@ func (s *Store) BlastRadius(target string) (BlastReport, error) {
 						ID:        id,
 						Kind:      kind,
 						Name:      sname,
-						Project:   proj,
+						Project:   srcProj,
 						Path:      p,
 						LineStart: line,
 						Summary:   rel,

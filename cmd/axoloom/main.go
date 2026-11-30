@@ -23,7 +23,7 @@ import (
 	"github.com/r17v/axoloom/internal/webui"
 )
 
-const version = "0.7.0"
+const version = "0.7.1"
 
 type multiFlag []string
 
@@ -264,6 +264,7 @@ func cmdContext(args []string) error {
 func cmdBlast(args []string) error {
 	fs := flag.NewFlagSet("blast", flag.ContinueOnError)
 	dir := fs.String("dir", ".", "Workspace directory")
+	project := fs.String("project", "", "Optional project scope filter")
 	asJSON := fs.Bool("json", false, "Output JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -278,7 +279,7 @@ func cmdBlast(args []string) error {
 	}
 	defer st.Close()
 
-	rep, err := st.BlastRadius(target)
+	rep, err := st.BlastRadiusScoped(target, *project)
 	if err != nil {
 		return err
 	}

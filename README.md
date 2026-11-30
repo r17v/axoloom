@@ -8,7 +8,7 @@
 </h3>
 
 <p align="center">
-  <a href="https://github.com/r17v/axoloom/releases/tag/v0.7.0"><img src="https://img.shields.io/badge/Release-v0.7.0-5C45B9.svg" alt="Release v0.7.0"></a>
+  <a href="https://github.com/r17v/axoloom/releases/tag/v0.7.1"><img src="https://img.shields.io/badge/Release-v0.7.1-5C45B9.svg" alt="Release v0.7.1"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-475569.svg" alt="Apache 2.0 License"></a>
   <a href="https://github.com/r17v/axoloom/actions"><img src="https://img.shields.io/badge/Go-1.26%2B_Pure_Zero--CGo-00ADD8.svg" alt="Pure Go Zero CGo"></a>
   <a href="#language-support"><img src="https://img.shields.io/badge/Languages-22_Supported-2563EB.svg" alt="22 Languages Supported"></a>
