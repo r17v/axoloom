@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       CGO_ENABLED: "0"
@@ -38,6 +38,12 @@ jobs:
 
       - name: Build pure-Go binary
         run: go build -ldflags="-s -w" -o axoloom-bin ./cmd/axoloom
+
+      - name: Verify macOS (darwin) cross-compilation
+        if: runner.os == 'Linux'
+        run: |
+          GOOS=darwin GOARCH=arm64 go build -ldflags="-s -w" -o /dev/null ./cmd/axoloom
+          GOOS=darwin GOARCH=amd64 go build -ldflags="-s -w" -o /dev/null ./cmd/axoloom
 
   race-detector:
     runs-on: ubuntu-latest
