@@ -55,13 +55,21 @@ type Guardrail struct {
 }
 
 type Directive struct {
-	ID        int64  `json:"id"`
-	Scope     string `json:"scope"`
-	Category  string `json:"category"`
-	Title     string `json:"title"`
-	Body      string `json:"body"`
-	Source    string `json:"source"`
-	UpdatedAt string `json:"updated_at"`
+	ID            int64  `json:"id"`
+	Scope         string `json:"scope"`
+	Category      string `json:"category"`
+	Kind          string `json:"kind,omitempty"`
+	Status        string `json:"status,omitempty"`
+	Title         string `json:"title"`
+	Body          string `json:"body"`
+	Source        string `json:"source"`
+	EvidencePaths string `json:"evidence_paths,omitempty"`
+	SupersededBy  int64  `json:"superseded_by,omitempty"`
+	ValidFrom     string `json:"valid_from,omitempty"`
+	ValidTo       string `json:"valid_to,omitempty"`
+	HitCount      int    `json:"hit_count,omitempty"`
+	LastUsedAt    string `json:"last_used_at,omitempty"`
+	UpdatedAt     string `json:"updated_at"`
 }
 
 type LayerRecord struct {
@@ -89,6 +97,7 @@ type Stats struct {
 	Edges      int            `json:"edges"`
 	Guardrails int            `json:"guardrails"`
 	Directives int            `json:"directives"`
+	Episodes   int            `json:"episodes"`
 	Layers     int            `json:"layers"`
 	Tours      int            `json:"tours"`
 	ByKind     map[string]int `json:"by_kind"`
@@ -179,11 +188,15 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+const schemaVersion = 2
+
 func (s *Store) migrate() error {
+	var ver int
+	_ = s.db.QueryRow(`PRAGMA user_version`).Scan(&ver)
+	if ver >= schemaVersion {
+		return nil
+	}
 	stmts := []string{
-		`PRAGMA busy_timeout = 30000;`,
-		`PRAGMA journal_mode = WAL;`,
-		`PRAGMA synchronous = NORMAL;`,
 		`CREATE TABLE IF NOT EXISTS files (
 			path TEXT PRIMARY KEY,
 			scope TEXT NOT NULL,
@@ -278,14 +291,25 @@ func (s *Store) migrate() error {
 	for _, aq := range alterStmts {
 		_, _ = s.db.Exec(aq)
 	}
-	// Purge deprecated external shadow nodes so Blueprint uses 100% live source AST
-	_, _ = s.db.Exec(`DELETE FROM nodes_fts WHERE node_id LIKE 'ua:%'`)
-	_, _ = s.db.Exec(`DELETE FROM nodes WHERE id LIKE 'ua:%' OR kind = 'concept'`)
-	_, _ = s.db.Exec(`DELETE FROM edges WHERE src_id LIKE 'ua:%' OR dst_id LIKE 'ua:%'`)
-	_, _ = s.db.Exec(`DELETE FROM layers WHERE id LIKE 'ua:%' OR id LIKE 'layer:%'`)
-	_, _ = s.db.Exec(`DELETE FROM tours WHERE id LIKE 'tour:%'`)
-	_, _ = s.db.Exec(`DELETE FROM files WHERE scope LIKE 'ua:%'`)
-	return s.migrateDirectives()
+	if ver < 1 {
+		// Purge deprecated external shadow nodes once when upgrading legacy v0 DBs
+		_, _ = s.db.Exec(`DELETE FROM nodes_fts WHERE node_id LIKE 'ua:%'`)
+		_, _ = s.db.Exec(`DELETE FROM nodes WHERE id LIKE 'ua:%' OR kind = 'concept'`)
+		_, _ = s.db.Exec(`DELETE FROM edges WHERE src_id LIKE 'ua:%' OR dst_id LIKE 'ua:%'`)
+		_, _ = s.db.Exec(`DELETE FROM layers WHERE id LIKE 'ua:%' OR id LIKE 'layer:%'`)
+		_, _ = s.db.Exec(`DELETE FROM tours WHERE id LIKE 'tour:%'`)
+		_, _ = s.db.Exec(`DELETE FROM files WHERE scope LIKE 'ua:%'`)
+	}
+	if err := s.migrateDirectives(); err != nil {
+		return err
+	}
+	if err := s.migrateEpisodes(); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, schemaVersion)); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) FileHash(path string) (string, bool) {
@@ -298,26 +322,23 @@ func (s *Store) FileHash(path string) (string, bool) {
 }
 
 func (s *Store) ReplaceFileIndex(path, scope, sha256 string, nodes []Node, edges []Edge, guards []Guardrail) error {
-	_, existed := s.FileHash(path)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if existed {
-		if _, err := tx.Exec(`DELETE FROM nodes_fts WHERE node_id IN (SELECT id FROM nodes WHERE path = ?)`, path); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM nodes WHERE path = ?`, path); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM edges WHERE path = ?`, path); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(`DELETE FROM guardrails WHERE source_path = ?`, path); err != nil {
-			return err
-		}
+	if _, err := tx.Exec(`DELETE FROM nodes_fts WHERE node_id IN (SELECT id FROM nodes WHERE path = ?)`, path); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM nodes WHERE path = ?`, path); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM edges WHERE path = ?`, path); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM guardrails WHERE source_path = ?`, path); err != nil {
+		return err
 	}
 
 	stmtNode, err := tx.Prepare(`INSERT OR REPLACE INTO nodes(id, kind, name, title, project, path, line_start, line_end, summary, body, tags, complexity, layer, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -325,6 +346,12 @@ func (s *Store) ReplaceFileIndex(path, scope, sha256 string, nodes []Node, edges
 		return err
 	}
 	defer stmtNode.Close()
+
+	stmtDelFTS, err := tx.Prepare(`DELETE FROM nodes_fts WHERE node_id = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmtDelFTS.Close()
 
 	stmtFTS, err := tx.Prepare(`INSERT INTO nodes_fts(node_id, kind, name, title, project, summary, body, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
@@ -334,6 +361,9 @@ func (s *Store) ReplaceFileIndex(path, scope, sha256 string, nodes []Node, edges
 
 	for _, n := range nodes {
 		if _, err := stmtNode.Exec(n.ID, n.Kind, n.Name, n.Title, n.Project, n.Path, n.LineStart, n.LineEnd, n.Summary, n.Body, n.Tags, n.Complexity, n.Layer, n.Status); err != nil {
+			return err
+		}
+		if _, err := stmtDelFTS.Exec(n.ID); err != nil {
 			return err
 		}
 		if _, err := stmtFTS.Exec(n.ID, n.Kind, n.Name, n.Title, n.Project, n.Summary, n.Body, n.Tags); err != nil {
@@ -533,8 +563,8 @@ func (s *Store) ResolveEdges() error {
 
 	// Resolve all edges purely in RAM (memoized by srcProject|rel|dstName) before acquiring a brief write tx
 	type edgeUpdate struct {
-		rowID  int64
-		dstID  string
+		rowID int64
+		dstID string
 	}
 	cache := map[string]string{}
 	updates := make([]edgeUpdate, 0, len(pending)/2)
@@ -598,14 +628,29 @@ func (s *Store) PruneMissingFiles() (int, error) {
 }
 
 func (s *Store) DeleteFileIndex(absPath string) error {
-	_, _ = s.db.Exec(`DELETE FROM nodes_fts WHERE node_id IN (SELECT id FROM nodes WHERE path = ?)`, absPath)
-	_, _ = s.db.Exec(`DELETE FROM nodes WHERE path = ?`, absPath)
-	_, _ = s.db.Exec(`DELETE FROM edges WHERE path = ?`, absPath)
-	_, _ = s.db.Exec(`DELETE FROM guardrails WHERE source_path = ?`, absPath)
-	_, _ = s.db.Exec(`DELETE FROM layers WHERE source_path = ?`, absPath)
-	_, _ = s.db.Exec(`DELETE FROM tours WHERE source_path = ?`, absPath)
-	_, err := s.db.Exec(`DELETE FROM files WHERE path = ?`, absPath)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmts := []struct {
+		query string
+		arg   string
+	}{
+		{`DELETE FROM nodes_fts WHERE node_id IN (SELECT id FROM nodes WHERE path = ?)`, absPath},
+		{`DELETE FROM nodes WHERE path = ?`, absPath},
+		{`DELETE FROM edges WHERE path = ?`, absPath},
+		{`DELETE FROM guardrails WHERE source_path = ?`, absPath},
+		{`DELETE FROM layers WHERE source_path = ?`, absPath},
+		{`DELETE FROM tours WHERE source_path = ?`, absPath},
+		{`DELETE FROM files WHERE path = ?`, absPath},
+	}
+	for _, st := range stmts {
+		if _, err := tx.Exec(st.query, st.arg); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Stats() (Stats, error) {
@@ -613,7 +658,8 @@ func (s *Store) Stats() (Stats, error) {
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM files`).Scan(&st.Files)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM edges`).Scan(&st.Edges)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM guardrails`).Scan(&st.Guardrails)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM directives`).Scan(&st.Directives)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM directives WHERE status = 'active'`).Scan(&st.Directives)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM episodes`).Scan(&st.Episodes)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM layers`).Scan(&st.Layers)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM tours`).Scan(&st.Tours)
 
@@ -721,9 +767,138 @@ func buildFTSQuery(raw string) string {
 	return strings.Join(parts, " OR ")
 }
 
-// EstimateTokens returns a deterministic character-based token proxy ((bytes + 3) / 4).
+var semanticStopwords = map[string]bool{
+	"about": true, "after": true, "an": true, "and": true, "are": true,
+	"before": true, "for": true, "from": true, "how": true, "into": true,
+	"that": true, "the": true, "this": true, "to": true, "what": true,
+	"when": true, "where": true, "which": true, "with": true,
+}
+
+func semanticQueryTerms(raw string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, token := range ftsTokenRe.FindAllString(strings.ToLower(raw), 16) {
+		for _, term := range append([]string{token}, splitIdentifierSubtokens(token)...) {
+			term = strings.ToLower(term)
+			if len(term) < 3 || semanticStopwords[term] || seen[term] {
+				continue
+			}
+			seen[term] = true
+			out = append(out, term)
+		}
+	}
+	return out
+}
+
+func queryMentionsSchema(terms []string) bool {
+	for _, term := range terms {
+		switch term {
+		case "table", "tables", "sql", "column", "columns", "schema", "migration", "migrations":
+			return true
+		}
+	}
+	return false
+}
+
+type scoredNodeCandidate struct {
+	node  Node
+	score float64
+}
+
+func (s *Store) semanticCodeCandidates(project string, terms []string) []scoredNodeCandidate {
+	if len(terms) == 0 {
+		return nil
+	}
+	ftsTerms := make([]string, 0, len(terms))
+	for _, t := range terms {
+		ftsTerms = append(ftsTerms, fmt.Sprintf(`"%s"*`, t))
+	}
+	query := `
+		SELECT n.id, n.kind, n.name, n.title, n.project, n.path, n.line_start, n.line_end, n.summary, n.body, n.complexity, n.layer, n.status
+		FROM nodes_fts f
+		JOIN nodes n ON n.id = f.node_id
+		WHERE nodes_fts MATCH ? AND n.kind IN ('function', 'endpoint', 'type', 'table')
+	`
+	args := []any{strings.Join(ftsTerms, " OR ")}
+	if project != "" {
+		query += ` AND LOWER(TRIM(n.project)) = LOWER(?)`
+		args = append(args, project)
+	}
+	query += ` ORDER BY bm25(nodes_fts) LIMIT 200`
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+
+	allowTables := queryMentionsSchema(terms)
+	var candidates []scoredNodeCandidate
+	maxRaw := 0.0
+	for rows.Next() {
+		var n Node
+		if rows.Scan(&n.ID, &n.Kind, &n.Name, &n.Title, &n.Project, &n.Path, &n.LineStart, &n.LineEnd, &n.Summary, &n.Body, &n.Complexity, &n.Layer, &n.Status) != nil {
+			continue
+		}
+		if n.Kind == "table" && !allowTables {
+			continue
+		}
+		name := strings.ToLower(n.Name + " " + n.Title)
+		meta := strings.ToLower(n.Path + " " + n.Summary)
+		body := strings.ToLower(n.Body)
+		matched := 0
+		rawScore := 0.0
+		for _, term := range terms {
+			hit := false
+			if strings.Contains(name, term) {
+				rawScore += 3.0
+				hit = true
+			}
+			if strings.Contains(meta, term) {
+				rawScore += 1.1
+				hit = true
+			}
+			if strings.Contains(body, term) {
+				rawScore += 0.6
+				hit = true
+			}
+			if hit {
+				matched++
+			}
+		}
+		if matched >= 2 || rawScore >= 3.0 {
+			if rawScore > maxRaw {
+				maxRaw = rawScore
+			}
+			candidates = append(candidates, scoredNodeCandidate{node: n, score: rawScore})
+		}
+	}
+	if len(candidates) == 0 || maxRaw <= 0 {
+		return nil
+	}
+	// Normalize into [0.65, 1.55] so heuristic term hits never overwhelm exact symbol matches (2.60)
+	for i := range candidates {
+		norm := 0.65 + (candidates[i].score/maxRaw)*0.90
+		if norm > 1.55 {
+			norm = 1.55
+		}
+		candidates[i].score = norm
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].score != candidates[j].score {
+			return candidates[i].score > candidates[j].score
+		}
+		return candidates[i].node.Kind < candidates[j].node.Kind
+	})
+	if len(candidates) > 10 {
+		candidates = candidates[:10]
+	}
+	return candidates
+}
+
+// EstimateTokens returns a conservative deterministic token proxy (ceil(bytes / 3.2)).
 func EstimateTokens(s string) int {
-	return (len(s) + 3) / 4
+	return (len(s)*10 + 31) / 32
 }
 
 func estimateTokens(s string) int {
@@ -874,7 +1049,7 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 			break
 		}
 		if estimateTokens(d.Title+" "+d.Body)+12 > avail {
-			maxBodyBytes := (avail - estimateTokens(d.Title) - 12) * 4
+			maxBodyBytes := (avail - estimateTokens(d.Title) - 12) * 3
 			if maxBodyBytes < 24 {
 				if len(pkt.Directives) > 0 {
 					break
@@ -905,7 +1080,7 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 			break
 		}
 		if estimateTokens(g.Title+" "+g.Body)+16 > avail {
-			maxBodyBytes := (avail - estimateTokens(g.Title) - 16) * 4
+			maxBodyBytes := (avail - estimateTokens(g.Title) - 16) * 3
 			if maxBodyBytes < 24 {
 				if len(pkt.Guardrails) > 0 {
 					break
@@ -1034,6 +1209,22 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 		rows.Close()
 	}
 
+	// Rank free-text queries against indexed identifier terms & summaries (in-DB, bounded).
+	for _, candidate := range s.semanticCodeCandidates(proj, semanticQueryTerms(query)) {
+		if existing, ok := activated[candidate.node.ID]; ok {
+			combined := existing.score + candidate.score*0.35
+			if existing.via != "exact symbol match" && combined > 1.85 {
+				combined = 1.85
+			}
+			existing.score = combined
+			continue
+		}
+		activated[candidate.node.ID] = &activationState{
+			node: candidate.node, score: candidate.score, hop: 0, via: "semantic in-db match",
+		}
+		frontier = append(frontier, candidate.node.ID)
+	}
+
 	// Hop 0c: Substring fallback for CamelCase / snake_case queries when FTS5 yields no code symbols
 	hasCodeSeed := false
 	for _, st := range activated {
@@ -1123,6 +1314,9 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 						if propScore < 0.20 {
 							continue
 						}
+						if propScore > 1.85 {
+							propScore = 1.85
+						}
 						if existing, ok := activated[nb.ID]; ok {
 							existing.score += propScore * 0.35
 							if existing.hop > 0 && existing.score > 1.85 {
@@ -1166,6 +1360,9 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 							}
 							synapseCount++
 							propScore := cur.score * decayPerHop * maxFloat(w, 0.55)
+							if propScore > 1.85 {
+								propScore = 1.85
+							}
 							if existing, ok := activated[nb.ID]; ok {
 								existing.score += propScore * 0.3
 								if existing.hop > 0 && existing.score > 1.85 {
@@ -1250,7 +1447,7 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 			pkt.ActivatedIDs = append(pkt.ActivatedIDs, n.ID)
 			used += cost
 		} else {
-			callers := s.symbolCallers(n.Name, n.ID, 3)
+			callers := s.symbolCallers(n.Name, n.ID, 6)
 			summary := truncateStr(n.Summary, 140)
 			cost := 24 + estimateTokens(n.ID+" "+n.Name+" "+n.Path+" "+summary+" "+item.via+" "+strings.Join(callers, " "))
 			if used+cost > budget {
@@ -1287,7 +1484,7 @@ func (s *Store) BuildContextPacket(query, project string, budget int) (ContextPa
 		}
 	}
 	pkt.EstimatedTokens = used
-	pkt.RawCorpusTokens = int(rawBytes / 4)
+	pkt.RawCorpusTokens = (int(rawBytes)*10 + 31) / 32
 	enforcePacketBudget(&pkt, budget)
 	if pkt.EstimatedTokens > 0 && pkt.RawCorpusTokens > pkt.EstimatedTokens {
 		pkt.CompressionRatio = float64(pkt.RawCorpusTokens) / float64(pkt.EstimatedTokens)
@@ -1493,22 +1690,34 @@ func (s *Store) noteBacklinks(noteID, noteName string) []string {
 
 func (s *Store) symbolCallers(name, id string, limit int) []string {
 	rows, err := s.db.Query(`
-		SELECT DISTINCT n.name, e.path, e.line
+		SELECT n.id, n.name, COALESCE(NULLIF(f.title, ''), e.path), e.line
 		FROM edges e
 		JOIN nodes n ON n.id = e.src_id
-		WHERE e.rel IN ('calls', 'queries_table', 'calls_endpoint') AND (e.dst_name = ? COLLATE NOCASE OR (? != '' AND e.dst_id = ?))
+		LEFT JOIN nodes f ON f.path = e.path AND f.kind = 'file'
+		WHERE e.rel IN ('calls', 'queries_table', 'calls_endpoint')
+		  AND e.src_id != ?
+		  AND (e.dst_name = ? COLLATE NOCASE OR (? != '' AND e.dst_id = ?))
+		ORDER BY e.path, e.line
 		LIMIT ?
-	`, name, id, id, limit)
+	`, id, name, id, id, limit*8)
 	if err != nil {
 		return nil
 	}
 	defer rows.Close()
+	seenPaths := map[string]bool{}
 	var out []string
 	for rows.Next() {
-		var caller, p string
+		var callerID, caller, p string
 		var line int
-		if rows.Scan(&caller, &p, &line) == nil {
-			out = append(out, fmt.Sprintf("%s (%s:%d)", caller, filepath.Base(p), line))
+		if rows.Scan(&callerID, &caller, &p, &line) == nil {
+			if callerID == id || strings.EqualFold(caller, name) || seenPaths[p] {
+				continue
+			}
+			seenPaths[p] = true
+			out = append(out, fmt.Sprintf("%s (%s:%d)", caller, p, line))
+			if len(out) == limit {
+				break
+			}
 		}
 	}
 	return out
@@ -1524,8 +1733,5 @@ func isTestPath(p string) bool {
 
 func truncateStr(s string, max int) string {
 	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "..."
+	return TruncateUTF8(s, max)
 }

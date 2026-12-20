@@ -17,6 +17,7 @@ import (
 	"github.com/r17v/axoloom/internal/guard"
 	"github.com/r17v/axoloom/internal/handoff"
 	"github.com/r17v/axoloom/internal/indexer"
+	"github.com/r17v/axoloom/internal/memory"
 	"github.com/r17v/axoloom/internal/pdfextract"
 	"github.com/r17v/axoloom/internal/store"
 )
@@ -35,9 +36,12 @@ type Server struct {
 	Repos          []string
 	ProjectAliases map[string]string
 	TokenBudget    int
+	MemoryDir      string
+	SkillsDirs     []string
 	mu             sync.Mutex
 	lastIndexedAt  time.Time
 	servedSpans    map[string]servedSpan
+	bootSnapshots  map[string][]store.Directive
 }
 
 func contentSHA12(raw []byte) string {
@@ -119,6 +123,10 @@ func (s *Server) ServeStdio(in io.Reader, out io.Writer) error {
 }
 
 func (s *Server) handleRequest(req rpcRequest) rpcResponse {
+	return s.handleRequestForSession(req, "stdio")
+}
+
+func (s *Server) handleRequestForSession(req rpcRequest, sessionID string) rpcResponse {
 	switch req.Method {
 	case "initialize":
 		return rpcResponse{
@@ -133,7 +141,7 @@ func (s *Server) handleRequest(req rpcRequest) rpcResponse {
 				},
 				"serverInfo": map[string]any{
 					"name":    "axoloom",
-					"version": "0.7.0",
+					"version": "0.8.0",
 				},
 			},
 		}
@@ -239,7 +247,7 @@ func (s *Server) handleRequest(req rpcRequest) rpcResponse {
 				Error:   &rpcError{Code: -32602, Message: "invalid tool arguments"},
 			}
 		}
-		text, isErr := s.executeTool(p.Name, p.Arguments)
+		text, isErr := s.executeToolForSession(p.Name, p.Arguments, sessionID)
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -311,10 +319,35 @@ func (s *Server) ensureFreshIndex(minAge time.Duration) {
 
 // ExecuteTool exposes MCP tool execution for both stdio JSON-RPC and direct CLI callers.
 func (s *Server) ExecuteTool(name string, args map[string]any) (string, bool) {
-	return s.executeTool(name, args)
+	return s.executeToolForSession(name, args, "stdio")
 }
 
 func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
+	return s.executeToolForSession(name, args, "stdio")
+}
+
+func (s *Server) frozenDirectives(sessionID, proj string, refresh bool) ([]store.Directive, bool) {
+	key := sessionID + "::" + strings.ToLower(strings.TrimSpace(proj))
+	s.mu.Lock()
+	if !refresh && s.bootSnapshots != nil {
+		if snap, ok := s.bootSnapshots[key]; ok {
+			s.mu.Unlock()
+			return snap, true
+		}
+	}
+	s.mu.Unlock()
+
+	dirs, _ := s.Store.ListDirectives(proj)
+	s.mu.Lock()
+	if s.bootSnapshots == nil {
+		s.bootSnapshots = map[string][]store.Directive{}
+	}
+	s.bootSnapshots[key] = dirs
+	s.mu.Unlock()
+	return dirs, false
+}
+
+func (s *Server) executeToolForSession(name string, args map[string]any, sessionID string) (string, bool) {
 	strArg := func(k string) string {
 		if v, ok := args[k]; ok && v != nil {
 			return fmt.Sprint(v)
@@ -347,7 +380,14 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		proj := strArg("project")
 		query := strArg("query")
 		projLower := strings.ToLower(strings.TrimSpace(proj))
-		dirs, _ := s.Store.ListDirectives(proj)
+		dirs, cachedSnap := s.frozenDirectives(sessionID, proj, boolArg("refresh_snapshot"))
+		if len(dirs) > 0 {
+			ids := make([]int64, 0, len(dirs))
+			for _, d := range dirs {
+				ids = append(ids, d.ID)
+			}
+			s.Store.TouchDirectives(ids)
+		}
 		guardLimit := 6
 		if projLower == "" {
 			guardLimit = 4
@@ -355,16 +395,12 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		guards, _ := s.Store.ListGuardrails(proj, guardLimit)
 		if projLower == "" {
 			for i := range guards {
-				if len(guards[i].Body) > 220 {
-					guards[i].Body = guards[i].Body[:220] + "..."
-				}
+				guards[i].Body = store.TruncateUTF8(guards[i].Body, 220)
 			}
 		}
 		handoffs := handoff.ReadLatestCheckpoints(s.WorkDir, s.vaultRoot())
 		for i := range handoffs {
-			if len(handoffs[i].Latest) > 200 {
-				handoffs[i].Latest = handoffs[i].Latest[:200] + "..."
-			}
+			handoffs[i].Latest = store.TruncateUTF8(handoffs[i].Latest, 200)
 		}
 		drift, _ := s.Store.ComputeDriftReport(s.repoRoots(), proj)
 		board := s.Store.ProjectStatusDigest(proj)
@@ -376,7 +412,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		allGit := gitops.InspectAll(s.vaultRoot(), s.repoRoots())
 		filteredGit := make([]gitops.RepoState, 0, 4)
 		for _, gs := range allGit {
-			isMatch := projLower != "" && strings.Contains(strings.ToLower(gs.Name), projLower)
+			isMatch := projLower != "" && strings.EqualFold(strings.TrimSpace(gs.Name), projLower)
 			isDirty := !gs.Clean || len(gs.Changes) > 0 || gs.Ahead > 0 || gs.Behind > 0
 			if isMatch || (projLower == "" && isDirty) || (projLower != "" && gs.Kind == "vault" && isDirty) {
 				if len(gs.Changes) > 6 {
@@ -413,14 +449,26 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		}
 
 		payload := map[string]any{
-			"project":       proj,
-			"directives":    dirPayload,
-			"guardrails":    guards,
-			"project_board": board,
-			"git_repos":     filteredGit,
-			"handoffs":      handoffs,
-			"dirty_files":   dirtyFiles,
-			"broken_docs":   brokenDocs,
+			"project":         proj,
+			"directives":      dirPayload,
+			"snapshot_cached": cachedSnap,
+			"guardrails":      guards,
+			"project_board":   board,
+			"git_repos":       filteredGit,
+			"handoffs":        handoffs,
+			"dirty_files":     dirtyFiles,
+			"broken_docs":     brokenDocs,
+		}
+		if len(drift.StaleMemories) > 0 {
+			payload["stale_memories"] = drift.StaleMemories
+		}
+		if cands, cerr := s.Store.ListDirectivesByStatus(proj, "candidate"); cerr == nil && len(cands) > 0 {
+			payload["pending_candidates"] = cands
+		}
+		if len(s.SkillsDirs) > 0 {
+			if sk := memory.ScanSkillsIndex(s.SkillsDirs); len(sk) > 0 {
+				payload["skills_index"] = sk
+			}
 		}
 		if dirtyTotal > len(dirtyFiles) {
 			payload["dirty_total"] = dirtyTotal
@@ -451,17 +499,190 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		body := strArg("body")
 		scope := strArg("scope")
 		category := strArg("category")
+		kind := strArg("kind")
+		evidencePaths := strArg("evidence_paths")
 		if title == "" || body == "" {
 			return "both title and body are required", true
 		}
-		d, err := s.Store.SaveDirective(scope, category, title, body, "agent-remember")
+		res, err := s.Store.SaveDirectiveEx(store.DirectiveInput{
+			Scope:         scope,
+			Category:      category,
+			Kind:          kind,
+			Status:        "active",
+			Title:         title,
+			Body:          body,
+			Source:        "agent-remember",
+			EvidencePaths: evidencePaths,
+		})
 		if err != nil {
 			return err.Error(), true
 		}
-		return marshalCompact(map[string]any{
+		if strings.TrimSpace(s.MemoryDir) != "" {
+			_, _ = memory.SyncToMarkdown(s.Store, s.MemoryDir)
+		}
+		out := map[string]any{
 			"ok":        true,
-			"directive": d,
-		}), false
+			"directive": res.Directive,
+		}
+		if res.SupersededID > 0 {
+			out["superseded_id"] = res.SupersededID
+		}
+		if len(res.SimilarActive) > 0 {
+			out["similar_active"] = res.SimilarActive
+		}
+		return marshalCompact(out), false
+
+	case "axoloom_recall_episodes":
+		query := strArg("query")
+		proj := strArg("project")
+		kind := strArg("kind")
+		days := intArg("days", 0)
+		limit := intArg("limit", 8)
+		eps, err := s.Store.SearchEpisodes(query, proj, kind, days, limit)
+		if err != nil {
+			return err.Error(), true
+		}
+		return marshalCompact(map[string]any{"episodes": eps}), false
+
+	case "axoloom_reflect":
+		task := strings.TrimSpace(strArg("task"))
+		if task == "" {
+			return "task is required", true
+		}
+		proj := strArg("project")
+		corr := strings.TrimSpace(strArg("user_correction"))
+		epKind := "reflection"
+		if corr != "" {
+			epKind = "correction"
+		}
+		ep, err := s.Store.RecordEpisode(store.Episode{
+			Project:        proj,
+			Device:         strArg("device"),
+			Kind:           epKind,
+			Task:           task,
+			RootCause:      strArg("root_cause"),
+			Solution:       strArg("solution"),
+			UserCorrection: corr,
+			FilesTouched:   strArg("files_touched"),
+			CommitSHA:      strArg("commit_sha"),
+		})
+		if err != nil {
+			return err.Error(), true
+		}
+		repeatCount := 0
+		if corr != "" {
+			if matches, merr := s.Store.FindSimilarCorrections(proj, corr, 10); merr == nil {
+				repeatCount = len(matches)
+			}
+		}
+		propTitle := strings.TrimSpace(strArg("propose_title"))
+		propBody := strings.TrimSpace(strArg("propose_body"))
+		var cand *store.Directive
+		candCreated := false
+		if repeatCount >= 2 || (propTitle != "" && propBody != "") {
+			if propTitle == "" {
+				propTitle = store.TruncateUTF8("Repeated correction: "+corr, 72)
+			}
+			if propBody == "" {
+				propBody = corr
+				if ep.Solution != "" {
+					propBody += " (Verified fix: " + ep.Solution + ")"
+				}
+			}
+			scope := proj
+			if strings.TrimSpace(scope) == "" {
+				scope = "global"
+			}
+			saved, serr := s.Store.SaveDirectiveEx(store.DirectiveInput{
+				Scope:         scope,
+				Category:      "workflow",
+				Kind:          "candidate",
+				Status:        "candidate",
+				Title:         propTitle,
+				Body:          propBody,
+				Source:        "agent-reflect",
+				EvidencePaths: ep.FilesTouched,
+			})
+			if serr == nil {
+				c := saved.Directive
+				cand = &c
+				candCreated = true
+			}
+		}
+		out := map[string]any{
+			"episode":           ep,
+			"repeat_count":      repeatCount,
+			"candidate_created": candCreated,
+		}
+		if cand != nil {
+			out["candidate"] = cand
+		}
+		return marshalCompact(out), false
+
+	case "axoloom_memory_manage":
+		action := strings.ToLower(strings.TrimSpace(strArg("action")))
+		switch action {
+		case "list_candidates":
+			cands, err := s.Store.ListDirectivesByStatus(strArg("scope"), "candidate")
+			if err != nil {
+				return err.Error(), true
+			}
+			return marshalCompact(map[string]any{"candidates": cands}), false
+		case "approve":
+			d, err := s.Store.ApproveDirective(int64(intArg("id", 0)), strArg("kind"))
+			if err != nil {
+				return err.Error(), true
+			}
+			if strings.TrimSpace(s.MemoryDir) != "" {
+				_, _ = memory.SyncToMarkdown(s.Store, s.MemoryDir)
+			}
+			return marshalCompact(map[string]any{"ok": true, "directive": d}), false
+		case "reject":
+			id := int64(intArg("id", 0))
+			if err := s.Store.ArchiveDirective(id); err != nil {
+				return err.Error(), true
+			}
+			return marshalCompact(map[string]any{"ok": true, "archived_id": id}), false
+		case "supersede":
+			res, err := s.Store.SupersedeDirective(int64(intArg("id", 0)), store.DirectiveInput{
+				Scope:         strArg("scope"),
+				Category:      strArg("category"),
+				Kind:          strArg("kind"),
+				Title:         strArg("title"),
+				Body:          strArg("body"),
+				Source:        "agent-memory-manage",
+				EvidencePaths: strArg("evidence_paths"),
+			})
+			if err != nil {
+				return err.Error(), true
+			}
+			if strings.TrimSpace(s.MemoryDir) != "" {
+				_, _ = memory.SyncToMarkdown(s.Store, s.MemoryDir)
+			}
+			return marshalCompact(res), false
+		case "sync_markdown":
+			dir := strings.TrimSpace(s.MemoryDir)
+			if dir == "" {
+				dir = filepath.Join(s.WorkDir, ".axoloom", "memory")
+			}
+			res, err := memory.SyncToMarkdown(s.Store, dir)
+			if err != nil {
+				return err.Error(), true
+			}
+			return marshalCompact(res), false
+		case "import_markdown":
+			dir := strings.TrimSpace(s.MemoryDir)
+			if dir == "" {
+				dir = filepath.Join(s.WorkDir, ".axoloom", "memory")
+			}
+			n, err := memory.ImportFromMarkdown(s.Store, dir)
+			if err != nil {
+				return err.Error(), true
+			}
+			return marshalCompact(map[string]any{"ok": true, "imported": n, "dir": dir}), false
+		default:
+			return "unknown action (expected list_candidates|approve|reject|supersede|sync_markdown|import_markdown)", true
+		}
 
 	case "axoloom_drift_radar":
 		s.ensureFreshIndex(15 * time.Second)
@@ -506,6 +727,12 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		if err != nil {
 			return err.Error(), true
 		}
+		_, _ = s.Store.RecordEpisode(store.Episode{
+			Project: strArg("project"),
+			Device:  dev,
+			Kind:    "handoff",
+			Task:    summary,
+		})
 		return fmt.Sprintf("Checkpoint saved to %s", path), false
 
 	case "axoloom_guard_audit":
@@ -648,7 +875,11 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 				continue
 			}
 			for _, ch := range st.Changes {
-				br, _ := s.Store.BlastRadiusScoped(ch.RelPath, st.Name)
+				blastScope := st.Name
+				if st.Kind == "vault" {
+					blastScope = proj
+				}
+				br, _ := s.Store.BlastRadiusScoped(ch.RelPath, blastScope)
 				var syms []string
 				for _, m := range br.MatchedNodes {
 					if m.Kind != "file" && len(syms) < 8 {
@@ -729,7 +960,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		}
 
 		var snippets []exploredSnippet
-		sourceBudgetChars := (budget - pkt.EstimatedTokens) * 4
+		sourceBudgetChars := (budget - pkt.EstimatedTokens) * 3
 		if sourceBudgetChars < 240 {
 			sourceBudgetChars = 240
 		}
@@ -794,7 +1025,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 			}
 
 			sha := contentSHA12(raw)
-			spanKey := fmt.Sprintf("sym:%s:%d-%d", hit.Path, start, end)
+			spanKey := fmt.Sprintf("%s::sym:%s:%d-%d", sessionID, hit.Path, start, end)
 			deduped, ptr := s.checkAndMarkServed(spanKey, sha, hit.Name, start, end, 10, force)
 
 			var codeText string
@@ -839,13 +1070,13 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 
 		// Enforce strict measured final-output token cap against budget_tokens
 		exploreResp := struct {
-			Query      string             `json:"query"`
-			Project    string             `json:"project,omitempty"`
-			Guardrails []store.Guardrail  `json:"guardrails,omitempty"`
-			Notes      []store.NoteHit    `json:"notes,omitempty"`
-			CodeSource []exploredSnippet  `json:"code_source,omitempty"`
-			Symbols    []store.CodeHit    `json:"symbols,omitempty"`
-			Crawl      store.CrawlStats   `json:"crawl"`
+			Query      string            `json:"query"`
+			Project    string            `json:"project,omitempty"`
+			Guardrails []store.Guardrail `json:"guardrails,omitempty"`
+			Notes      []store.NoteHit   `json:"notes,omitempty"`
+			CodeSource []exploredSnippet `json:"code_source,omitempty"`
+			Symbols    []store.CodeHit   `json:"symbols,omitempty"`
+			Crawl      store.CrawlStats  `json:"crawl"`
 		}{
 			Query:      query,
 			Project:    proj,
@@ -882,7 +1113,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 			}
 			// 4. Trim primary code snippet cleanly on a newline/UTF-8 boundary
 			if tokOut > budget && len(exploreResp.CodeSource) > 0 {
-				excessBytes := (tokOut - budget) * 4
+				excessBytes := (tokOut - budget) * 3
 				code := exploreResp.CodeSource[0].Code
 				keepBytes := len(code) - excessBytes - 48
 				if keepBytes < 48 {
@@ -1017,11 +1248,11 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 		}
 		maxChars := intArg("max_chars", 16000)
 		if maxChars > 0 && len(det.Content) > maxChars {
-			det.Content = det.Content[:maxChars] + "\n... [truncated; pass higher max_chars to read remainder]"
+			det.Content = store.TruncateUTF8(det.Content, maxChars) + " [truncated; pass higher max_chars to read remainder]"
 		}
 		sha := contentSHA12(raw)
 		lineCnt := strings.Count(det.Content, "\n") + 1
-		if deduped, ptr := s.checkAndMarkServed("note:"+det.Path, sha, det.Title, 1, lineCnt, 12, boolArg("force")); deduped {
+		if deduped, ptr := s.checkAndMarkServed(sessionID+"::note:"+det.Path, sha, det.Title, 1, lineCnt, 12, boolArg("force")); deduped {
 			det.Content = ptr
 		}
 		return marshalCompact(det), false
@@ -1081,7 +1312,7 @@ func (s *Server) executeTool(name string, args map[string]any) (string, bool) {
 			end = start + 160
 		}
 		sha := contentSHA12(raw)
-		spanKey := fmt.Sprintf("sym:%s:%d-%d", chosen.Path, start, end)
+		spanKey := fmt.Sprintf("%s::sym:%s:%d-%d", sessionID, chosen.Path, start, end)
 		deduped, ptr := s.checkAndMarkServed(spanKey, sha, chosen.Name, start, end, 10, boolArg("force"))
 		var codeText string
 		if deduped {
@@ -1282,6 +1513,7 @@ func toolDefinitions() []map[string]any {
 				"properties": map[string]any{
 					"note":      map[string]any{"type": "string", "description": "Note title, ID, or relative path inside vault."},
 					"max_chars": map[string]any{"type": "integer", "description": "Maximum characters to return (default 16000)."},
+					"force":     map[string]any{"type": "boolean", "description": "Bypass session SHA deduplication and re-emit full note."},
 				},
 			},
 		},
@@ -1295,6 +1527,59 @@ func toolDefinitions() []map[string]any {
 					"symbol":        map[string]any{"type": "string", "description": "Exact symbol name (function, method, class, endpoint, or type)."},
 					"project":       map[string]any{"type": "string", "description": "Optional project filter when multiple repos define the same symbol."},
 					"context_lines": map[string]any{"type": "integer", "description": "Extra surrounding lines above and below the symbol (default 4, max 40)."},
+					"force":         map[string]any{"type": "boolean", "description": "Bypass session SHA deduplication and re-emit full symbol source."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_recall_episodes",
+			"description": "Search past engineering episodes, debugging fixes, handoffs, and user corrections via FTS5 without bloating session boot context.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"query":   map[string]any{"type": "string", "description": "Keywords or phrase to search in past episodes."},
+					"project": map[string]any{"type": "string", "description": "Optional exact project scope."},
+					"kind":    map[string]any{"type": "string", "description": "Optional filter: session, handoff, reflection, or correction."},
+					"days":    map[string]any{"type": "integer", "description": "Optional recency window in days."},
+					"limit":   map[string]any{"type": "integer", "description": "Maximum episodes to return (default 8, max 25)."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_reflect",
+			"description": "Record a task outcome, root cause, fix, or user correction into episodic memory. Repeated corrections (>=2 matches) automatically propose a candidate rule for user approval.",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"task"},
+				"properties": map[string]any{
+					"task":            map[string]any{"type": "string", "description": "Concise task or incident summary."},
+					"project":         map[string]any{"type": "string", "description": "Optional project scope."},
+					"device":          map[string]any{"type": "string", "description": "Device or agent identifier."},
+					"root_cause":      map[string]any{"type": "string", "description": "Verified root cause."},
+					"solution":        map[string]any{"type": "string", "description": "Verified fix or outcome."},
+					"user_correction": map[string]any{"type": "string", "description": "Correction or preference stated by the user."},
+					"files_touched":   map[string]any{"type": "string", "description": "Comma-separated relative file paths."},
+					"commit_sha":      map[string]any{"type": "string", "description": "Optional commit hash."},
+					"propose_title":   map[string]any{"type": "string", "description": "Optional candidate rule title awaiting user approval."},
+					"propose_body":    map[string]any{"type": "string", "description": "Optional candidate rule body awaiting user approval."},
+				},
+			},
+		},
+		{
+			"name":        "axoloom_memory_manage",
+			"description": "Manage candidate rules, bi-temporal supersedes, and Markdown memory sync/import (approval required before candidates become active).",
+			"inputSchema": map[string]any{
+				"type":     "object",
+				"required": []string{"action"},
+				"properties": map[string]any{
+					"action":         map[string]any{"type": "string", "description": "list_candidates, approve, reject, supersede, sync_markdown, or import_markdown."},
+					"id":             map[string]any{"type": "integer", "description": "Directive ID for approve, reject, or supersede."},
+					"scope":          map[string]any{"type": "string", "description": "Scope filter or new directive scope."},
+					"kind":           map[string]any{"type": "string", "description": "user_profile, project_fact, guardrail, rule, or candidate."},
+					"category":       map[string]any{"type": "string", "description": "Directive category."},
+					"title":          map[string]any{"type": "string", "description": "New directive title for supersede."},
+					"body":           map[string]any{"type": "string", "description": "New directive body for supersede."},
+					"evidence_paths": map[string]any{"type": "string", "description": "Comma-separated evidence file paths."},
 				},
 			},
 		},
@@ -1327,11 +1612,27 @@ func resourceDefinitions() []map[string]any {
 			"description": "Summary of all indexed projects, note counts, AST symbol counts, and guardrail counts.",
 			"mimeType":    "application/json",
 		},
+		{
+			"uri":         "axoloom://memory",
+			"name":        "Active Memory & Pending Candidates",
+			"description": "Active bi-temporal directives, pending candidate rules awaiting approval, and recent episodic memories.",
+			"mimeType":    "application/json",
+		},
 	}
 }
 
 func (s *Server) readResource(uri string) (string, string, error) {
 	switch uri {
+	case "axoloom://memory":
+		active, _ := s.Store.ListDirectivesByStatus("", "active")
+		cands, _ := s.Store.ListDirectivesByStatus("", "candidate")
+		eps, _ := s.Store.SearchEpisodes("", "", "", 30, 12)
+		out, _ := json.MarshalIndent(map[string]any{
+			"active_directives":  active,
+			"pending_candidates": cands,
+			"recent_episodes":    eps,
+		}, "", "  ")
+		return string(out), "application/json", nil
 	case "axoloom://boot":
 		txt, _ := s.executeTool("axoloom_session_boot", map[string]any{})
 		return txt, "application/json", nil
@@ -1440,5 +1741,5 @@ func isSafeWithin(root, target string) bool {
 		tail = append(tail, filepath.Base(probe))
 		probe = parent
 	}
-	return true
+	return false
 }

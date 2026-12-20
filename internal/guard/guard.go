@@ -32,6 +32,10 @@ var (
 		{"google_api_key", regexp.MustCompile(`\bAIza[0-9A-Za-z\-_]{35}\b`)},
 		{"openai_or_anthropic_key", regexp.MustCompile(`\bsk-(?:proj-|ant-api03-)[0-9A-Za-z\-_]{32,}\b`)},
 		{"github_token", regexp.MustCompile(`\b(?:ghp_[0-9A-Za-z]{36,}|github_pat_[0-9A-Za-z_]{50,})\b`)},
+		{"stripe_secret_key", regexp.MustCompile(`\b[sr]k_live_[0-9A-Za-z]{20,}\b`)},
+		{"slack_token", regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z-]{20,}\b`)},
+		{"db_connection_uri", regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^:\s/]+:[^@\s]{6,}@`)},
+		{"jwt_token", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\b`)},
 		{"private_key_pem", regexp.MustCompile(`-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----`)},
 	}
 
@@ -45,6 +49,9 @@ func AuditPath(targetPath string, extraDenylist []string) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	if resolved, rerr := filepath.EvalSymlinks(absTarget); rerr == nil {
+		absTarget = resolved
+	}
 
 	terms := loadPrivateDenylist(extraDenylist)
 	var findings []Finding
@@ -52,6 +59,9 @@ func AuditPath(targetPath string, extraDenylist []string) (Report, error) {
 
 	err = filepath.WalkDir(absTarget, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() {

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var safeDeviceRe = regexp.MustCompile(`[^a-z0-9_-]+`)
@@ -61,6 +62,16 @@ func WriteCheckpoint(workDir, device, summary string) (string, error) {
 	}
 	if err := os.Rename(tmp, target); err != nil {
 		return "", err
+	}
+
+	// Lossless monthly archive so checkpoints rotated past 5 entries are never permanently lost.
+	archiveDir := filepath.Join(handoffDir, "archive")
+	if err := os.MkdirAll(archiveDir, 0o755); err == nil {
+		monthFile := filepath.Join(archiveDir, time.Now().UTC().Format("2006-01")+".md")
+		if f, oerr := os.OpenFile(monthFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); oerr == nil {
+			_, _ = f.WriteString(strings.TrimSpace(entry) + "\n\n")
+			_ = f.Close()
+		}
 	}
 	return target, nil
 }
@@ -135,6 +146,17 @@ func ReadLatestCheckpoints(workDir, vaultDir string) []ChannelEntry {
 	return out
 }
 
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
+}
+
 func extractFirstSection(md string) string {
 	body := md
 	if strings.HasPrefix(body, "---\n") {
@@ -149,12 +171,12 @@ func extractFirstSection(md string) string {
 			sub = sub[:3+next]
 		}
 		if len(sub) > 520 {
-			sub = sub[:520] + "..."
+			sub = truncateUTF8(sub, 520)
 		}
 		return strings.TrimSpace(sub)
 	}
 	if len(body) > 420 {
-		body = body[:420] + "..."
+		body = truncateUTF8(body, 420)
 	}
 	return strings.TrimSpace(body)
 }

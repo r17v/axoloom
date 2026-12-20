@@ -18,12 +18,13 @@ import (
 	"github.com/r17v/axoloom/internal/harness"
 	"github.com/r17v/axoloom/internal/indexer"
 	"github.com/r17v/axoloom/internal/mcp"
+	"github.com/r17v/axoloom/internal/memory"
 	"github.com/r17v/axoloom/internal/packs"
 	"github.com/r17v/axoloom/internal/store"
 	"github.com/r17v/axoloom/internal/webui"
 )
 
-const version = "0.7.2"
+const version = "0.8.0"
 
 type multiFlag []string
 
@@ -48,6 +49,12 @@ func main() {
 		err = cmdBoot(args)
 	case "remember":
 		err = cmdRemember(args)
+	case "memory":
+		err = cmdMemory(args)
+	case "episodes":
+		err = cmdEpisodes(args)
+	case "reflect":
+		err = cmdReflect(args)
 	case "harness":
 		err = cmdHarness(args)
 	case "drift":
@@ -97,6 +104,9 @@ Usage:
   axoloom index    [--dir <path>] [--vault <path>] [--repo <path>...]
   axoloom boot     [--dir <path>] [--project <name>] [--json] [query]
   axoloom remember [--dir <path>] [--scope global|<project>] [--category rule|taste|workflow|security] <title> <body>
+  axoloom memory   [sync|import|export|candidates|approve|reject] [--dir <path>] [--format markdown|hermes] [--out <dir>] [--json]
+  axoloom episodes [--dir <path>] [--project <name>] [--kind <k>] [--days <n>] [--limit <n>] [--json] [query]
+  axoloom reflect  [--dir <path>] [--project <name>] [--device <d>] [--root-cause <t>] [--solution <t>] [--correction <t>] [--files <csv>] <task>
   axoloom harness  [status|sync] [--dir <path>] [--target <path>] [--global] [--json]
   axoloom drift    [--dir <path>] [--project <name>] [--json]
   axoloom clip     [--dir <path>] [--folder Inbox] [--project <name>] <url>
@@ -104,7 +114,7 @@ Usage:
   axoloom explore  [--dir <path>] [--project <name>] [--budget <tokens>] [--json] <query>
   axoloom cycles   [--dir <path>] [--project <name>] [--json]
   axoloom affected [--dir <path>] [--project <name>] [--json] [files...]
-  axoloom blast    [--dir <path>] [--json] <symbol-or-file>
+  axoloom blast    [--dir <path>] [--project <name>] [--json] <symbol-or-file>
   axoloom guard    [--json] [path]
   axoloom handoff  [--dir <path>] <device> <summary>
   axoloom stats    [--dir <path>] [--json]
@@ -495,6 +505,8 @@ func cmdMCP(args []string) error {
 		Repos:          cfg.Repos,
 		ProjectAliases: cfg.ProjectAliases,
 		TokenBudget:    cfg.TokenBudget,
+		MemoryDir:      cfg.MemoryDir,
+		SkillsDirs:     cfg.SkillsDirs,
 	}
 	return srv.ServeStdio(os.Stdin, os.Stdout)
 }
@@ -924,7 +936,7 @@ func cmdAffected(args []string) error {
 			if gs.Kind == "vault" {
 				continue
 			}
-			if projLow != "" && !strings.Contains(strings.ToLower(gs.Name), projLow) {
+			if projLow != "" && !strings.EqualFold(strings.TrimSpace(gs.Name), projLow) {
 				continue
 			}
 			for _, ch := range gs.Changes {
@@ -955,5 +967,205 @@ func cmdAffected(args []string) error {
 	for _, t := range rep.Tests {
 		fmt.Printf("  [hop %d | %s] %s (%s)\n", t.Hops, t.Project, t.Path, t.Via)
 	}
+	return nil
+}
+
+func cmdMemory(args []string) error {
+	action := "sync"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		action = strings.ToLower(strings.TrimSpace(args[0]))
+		args = args[1:]
+	}
+	fs := flag.NewFlagSet("memory", flag.ContinueOnError)
+	dir := fs.String("dir", ".", "Workspace directory")
+	format := fs.String("format", "markdown", "Export format: markdown or hermes")
+	outDir := fs.String("out", "", "Override target memory directory")
+	idFlag := fs.Int64("id", 0, "Directive ID for approve/reject")
+	kindFlag := fs.String("kind", "", "Optional kind override on approve")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cfg := packs.LoadConfig(*dir)
+	st, err := store.Open(defaultDBPath(*dir))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	targetDir := strings.TrimSpace(*outDir)
+	if targetDir == "" {
+		if strings.TrimSpace(cfg.MemoryDir) != "" {
+			targetDir = cfg.MemoryDir
+		} else {
+			targetDir = filepath.Join(*dir, ".axoloom", "memory")
+		}
+	}
+
+	switch action {
+	case "sync", "export":
+		var res memory.SyncResult
+		if strings.EqualFold(*format, "hermes") || action == "export" && strings.EqualFold(*format, "hermes") {
+			res, err = memory.ExportHermes(st, targetDir)
+		} else {
+			res, err = memory.SyncToMarkdown(st, targetDir)
+		}
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(res)
+		}
+		fmt.Printf("Memory written to %s (%d files, USER=%d chars, MEMORY=%d chars)\n",
+			res.Dir, len(res.FilesWritten), res.UserChars, res.MemoryChars)
+		return nil
+
+	case "import":
+		n, ierr := memory.ImportFromMarkdown(st, targetDir)
+		if ierr != nil {
+			return ierr
+		}
+		if *asJSON {
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{"imported": n, "dir": targetDir})
+		}
+		fmt.Printf("Imported %d memory entry(ies) from %s\n", n, targetDir)
+		return nil
+
+	case "candidates":
+		cands, cerr := st.ListDirectivesByStatus("", "candidate")
+		if cerr != nil {
+			return cerr
+		}
+		if *asJSON {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(cands)
+		}
+		if len(cands) == 0 {
+			fmt.Println("No pending candidate rules.")
+			return nil
+		}
+		for _, c := range cands {
+			fmt.Printf("#%d [%s / %s] **%s**: %s\n", c.ID, c.Scope, c.Category, c.Title, c.Body)
+		}
+		return nil
+
+	case "approve":
+		d, aerr := st.ApproveDirective(*idFlag, *kindFlag)
+		if aerr != nil {
+			return aerr
+		}
+		if *asJSON {
+			return json.NewEncoder(os.Stdout).Encode(d)
+		}
+		fmt.Printf("Approved directive #%d [%s / %s]: %s\n", d.ID, d.Scope, d.Kind, d.Title)
+		return nil
+
+	case "reject":
+		if rerr := st.ArchiveDirective(*idFlag); rerr != nil {
+			return rerr
+		}
+		if *asJSON {
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{"archived_id": *idFlag})
+		}
+		fmt.Printf("Archived candidate directive #%d\n", *idFlag)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown memory action %q (expected sync|import|export|candidates|approve|reject)", action)
+	}
+}
+
+func cmdEpisodes(args []string) error {
+	fs := flag.NewFlagSet("episodes", flag.ContinueOnError)
+	dir := fs.String("dir", ".", "Workspace directory")
+	project := fs.String("project", "", "Optional project filter")
+	kind := fs.String("kind", "", "Optional kind filter: session|handoff|reflection|correction")
+	days := fs.Int("days", 0, "Only include episodes from the last N days")
+	limit := fs.Int("limit", 10, "Maximum episodes to return")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	query := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	st, err := store.Open(defaultDBPath(*dir))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	eps, err := st.SearchEpisodes(query, *project, *kind, *days, *limit)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(eps)
+	}
+	if len(eps) == 0 {
+		fmt.Println("No matching episodes found.")
+		return nil
+	}
+	for _, ep := range eps {
+		fmt.Printf("#%d [%s | %s] %s | %s\n", ep.ID, ep.Kind, ep.Project, ep.CreatedAt, ep.Task)
+		if ep.UserCorrection != "" {
+			fmt.Printf("   correction: %s\n", ep.UserCorrection)
+		}
+		if ep.Solution != "" {
+			fmt.Printf("   solution: %s\n", ep.Solution)
+		}
+	}
+	return nil
+}
+
+func cmdReflect(args []string) error {
+	fs := flag.NewFlagSet("reflect", flag.ContinueOnError)
+	dir := fs.String("dir", ".", "Workspace directory")
+	project := fs.String("project", "", "Project scope")
+	device := fs.String("device", "cli", "Device identifier")
+	rootCause := fs.String("root-cause", "", "Root cause summary")
+	solution := fs.String("solution", "", "Verified fix/solution")
+	correction := fs.String("correction", "", "User correction signal")
+	files := fs.String("files", "", "Comma-separated touched file paths")
+	commitSHA := fs.String("commit", "", "Optional commit SHA")
+	asJSON := fs.Bool("json", false, "Output JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	task := strings.TrimSpace(strings.Join(fs.Args(), " "))
+	if task == "" {
+		return fmt.Errorf("usage: axoloom reflect [--project <name>] [--correction <text>] <task>")
+	}
+	st, err := store.Open(defaultDBPath(*dir))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	kind := "reflection"
+	if strings.TrimSpace(*correction) != "" {
+		kind = "correction"
+	}
+	ep, err := st.RecordEpisode(store.Episode{
+		Project:        *project,
+		Device:         *device,
+		Kind:           kind,
+		Task:           task,
+		RootCause:      *rootCause,
+		Solution:       *solution,
+		UserCorrection: *correction,
+		FilesTouched:   *files,
+		CommitSHA:      *commitSHA,
+	})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return json.NewEncoder(os.Stdout).Encode(ep)
+	}
+	fmt.Printf("Recorded episode #%d [%s | %s]: %s\n", ep.ID, ep.Kind, ep.Project, ep.Task)
 	return nil
 }

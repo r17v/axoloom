@@ -18,7 +18,7 @@ import (
 var (
 	wikiLinkRe       = regexp.MustCompile(`\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]`)
 	codeSpanRe       = regexp.MustCompile("`([A-Za-z0-9_./-]{3,80})`")
-	calloutRe        = regexp.MustCompile(`^>\s*\[!(important|warning|caution)\]\s*(.*)$`)
+	calloutRe        = regexp.MustCompile(`^>\s*\[!((?i:important|warning|caution))\]\s*(.*)$`)
 	numberedFolderRe = regexp.MustCompile(`^\d+\.\s+`)
 )
 
@@ -75,6 +75,9 @@ func IndexVaultWithOptions(st *store.Store, vaultRoot string, opts VaultIndexOpt
 	indexed := 0
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() {
@@ -229,15 +232,11 @@ func parseMarkdownNote(absPath, relPath, defaultProject, content string) (store.
 		if strings.HasPrefix(trimmed, "# ") && title == baseName {
 			title = strings.TrimSpace(strings.TrimPrefix(trimmed, "# "))
 		} else if summary == "" && trimmed != "" && !strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, ">") && !strings.HasPrefix(trimmed, "```") && !strings.HasPrefix(trimmed, "---") && !strings.HasPrefix(trimmed, "|") && !strings.HasPrefix(trimmed, "![[") {
-			summary = trimmed
-			if len(summary) > 260 {
-				summary = summary[:260] + "..."
-			}
+			summary = store.TruncateUTF8(trimmed, 260)
 		}
 
-		if m := calloutRe.FindStringSubmatch(strings.ToLower(trimmed)); m != nil {
-			rawHead := calloutRe.FindStringSubmatch(trimmed)
-			gTitle := strings.TrimSpace(rawHead[2])
+		if m := calloutRe.FindStringSubmatch(trimmed); len(m) >= 3 {
+			gTitle := strings.TrimSpace(m[2])
 			if gTitle == "" {
 				gTitle = strings.ToUpper(m[1])
 			}
@@ -295,10 +294,7 @@ func parseMarkdownNote(absPath, relPath, defaultProject, content string) (store.
 		}
 	}
 
-	compactBody := body
-	if len(compactBody) > 8000 {
-		compactBody = compactBody[:8000]
-	}
+	compactBody := store.TruncateUTF8(body, 8000)
 
 	node := store.Node{
 		ID:        nodeID,
@@ -403,17 +399,11 @@ func parseCanvasBoard(absPath, relPath, project string, raw []byte) (store.Node,
 
 	summary := fmt.Sprintf("Visual Canvas (%d cards, %d connections)", len(doc.Nodes), len(doc.Edges))
 	if len(flowParts) > 0 {
-		joined := strings.Join(flowParts, "; ")
-		if len(joined) > 200 {
-			joined = joined[:200] + "..."
-		}
+		joined := store.TruncateUTF8(strings.Join(flowParts, "; "), 200)
 		summary += ": " + joined
 	}
 
-	fullBody := strings.Join(append(textParts, flowParts...), "\n")
-	if len(fullBody) > 6000 {
-		fullBody = fullBody[:6000]
-	}
+	fullBody := store.TruncateUTF8(strings.Join(append(textParts, flowParts...), "\n"), 6000)
 
 	return store.Node{
 		ID:        nodeID,
@@ -435,10 +425,7 @@ func parseCanvasBoard(absPath, relPath, project string, raw []byte) (store.Node,
 func parseBaseDefinition(absPath, relPath, project, content string) store.Node {
 	baseName := strings.TrimSuffix(filepath.Base(absPath), filepath.Ext(absPath))
 	nodeID := "base:" + filepath.ToSlash(relPath)
-	compact := content
-	if len(compact) > 4000 {
-		compact = compact[:4000]
-	}
+	compact := store.TruncateUTF8(content, 4000)
 	return store.Node{
 		ID:        nodeID,
 		Kind:      "note",
@@ -486,15 +473,9 @@ func parsePDFDocument(absPath, relPath, project string, raw []byte) (store.Node,
 
 	summary := fmt.Sprintf("PDF document (%d page(s))", pages)
 	if trimmed := strings.TrimSpace(strings.ReplaceAll(extracted, "\n", " ")); trimmed != "" {
-		if len(trimmed) > 220 {
-			trimmed = trimmed[:220] + "..."
-		}
-		summary = trimmed
+		summary = store.TruncateUTF8(trimmed, 220)
 	}
-	body := extracted
-	if len(body) > 8000 {
-		body = body[:8000]
-	}
+	body := store.TruncateUTF8(extracted, 8000)
 
 	return store.Node{
 		ID:        nodeID,

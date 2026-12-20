@@ -290,7 +290,7 @@ func (s *Server) handleGitStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 	repoID := strings.TrimSpace(r.URL.Query().Get("repo_id"))
 	relPath := strings.TrimSpace(r.URL.Query().Get("rel_path"))
-	root, _, err := s.resolveGitRepo(repoID)
+	root, isVault, err := s.resolveGitRepo(repoID)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
@@ -300,7 +300,11 @@ func (s *Server) handleGitDiff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	impact, _ := s.Store.BlastRadius(relPath)
+	projectScope := filepath.Base(root)
+	if isVault {
+		projectScope = ""
+	}
+	impact, _ := s.Store.BlastRadiusScoped(relPath, projectScope)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"repo_id":  repoID,
 		"rel_path": relPath,

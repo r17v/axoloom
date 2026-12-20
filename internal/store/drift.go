@@ -26,12 +26,23 @@ type BrokenSynapse struct {
 	Line      int    `json:"line"`
 }
 
+type StaleMemoryItem struct {
+	ID           int64  `json:"id"`
+	Scope        string `json:"scope"`
+	Kind         string `json:"kind,omitempty"`
+	Title        string `json:"title"`
+	Reason       string `json:"reason"`
+	EvidencePath string `json:"evidence_path,omitempty"`
+	UpdatedAt    string `json:"updated_at"`
+}
+
 type DriftReport struct {
-	Project           string          `json:"project,omitempty"`
-	DirtyFiles        []DirtyFileItem `json:"dirty_files"`
-	BrokenSynapses    []BrokenSynapse `json:"broken_synapses"`
-	UnguardedCritical []CodeHit       `json:"unguarded_critical"`
-	ActivatedIDs      []string        `json:"activated_ids"`
+	Project           string            `json:"project,omitempty"`
+	DirtyFiles        []DirtyFileItem   `json:"dirty_files"`
+	BrokenSynapses    []BrokenSynapse   `json:"broken_synapses"`
+	UnguardedCritical []CodeHit         `json:"unguarded_critical"`
+	StaleMemories     []StaleMemoryItem `json:"stale_memories,omitempty"`
+	ActivatedIDs      []string          `json:"activated_ids"`
 }
 
 func (s *Store) ProjectNodesAndEdges(project string) ([]Node, []Edge, error) {
@@ -360,6 +371,63 @@ func (s *Store) ComputeDriftReport(repos []string, project string) (DriftReport,
 			}
 		}
 		urows.Close()
+	}
+
+	// 4. Stale-Memory Radar (evidence modified in Git, or non-builtin memory unused >60 days)
+	if dirs, derr := s.ListDirectives(project); derr == nil && len(dirs) > 0 {
+		cutoff := time.Now().UTC().AddDate(0, 0, -60)
+		dirtyNorm := make([]string, 0, len(rep.DirtyFiles))
+		for _, df := range rep.DirtyFiles {
+			dirtyNorm = append(dirtyNorm, filepath.ToSlash(df.RelPath))
+		}
+		for _, d := range dirs {
+			flagged := false
+			if strings.TrimSpace(d.EvidencePaths) != "" && len(dirtyNorm) > 0 {
+				for _, rawEv := range strings.Split(d.EvidencePaths, ",") {
+					ev := strings.TrimSpace(filepath.ToSlash(rawEv))
+					if ev == "" {
+						continue
+					}
+					for _, dp := range dirtyNorm {
+						if dp == ev || strings.HasSuffix(dp, "/"+ev) || strings.HasSuffix(ev, "/"+dp) {
+							rep.StaleMemories = append(rep.StaleMemories, StaleMemoryItem{
+								ID:           d.ID,
+								Scope:        d.Scope,
+								Kind:         d.Kind,
+								Title:        d.Title,
+								Reason:       "evidence_modified_in_git",
+								EvidencePath: ev,
+								UpdatedAt:    d.UpdatedAt,
+							})
+							flagged = true
+							break
+						}
+					}
+					if flagged {
+						break
+					}
+				}
+			}
+			if !flagged && d.Source != "builtin" && d.HitCount == 0 {
+				tsRaw := d.ValidFrom
+				if tsRaw == "" {
+					tsRaw = d.UpdatedAt
+				}
+				if ts, perr := time.Parse(time.RFC3339, tsRaw); perr == nil && ts.Before(cutoff) {
+					rep.StaleMemories = append(rep.StaleMemories, StaleMemoryItem{
+						ID:        d.ID,
+						Scope:     d.Scope,
+						Kind:      d.Kind,
+						Title:     d.Title,
+						Reason:    "unused_over_60d",
+						UpdatedAt: d.UpdatedAt,
+					})
+				}
+			}
+			if len(rep.StaleMemories) >= 16 {
+				break
+			}
+		}
 	}
 
 	return rep, nil

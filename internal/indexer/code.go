@@ -79,6 +79,9 @@ func IndexCodeRepo(st *store.Store, repoRoot string) (int, error) {
 		if walkErr != nil {
 			return nil
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
 		if d.IsDir() {
 			name := d.Name()
 			switch name {

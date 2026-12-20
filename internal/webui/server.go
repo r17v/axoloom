@@ -20,6 +20,7 @@ import (
 	"github.com/r17v/axoloom/internal/handoff"
 	"github.com/r17v/axoloom/internal/harness"
 	"github.com/r17v/axoloom/internal/indexer"
+	"github.com/r17v/axoloom/internal/mcp"
 	"github.com/r17v/axoloom/internal/packs"
 	"github.com/r17v/axoloom/internal/pdfextract"
 	"github.com/r17v/axoloom/internal/store"
@@ -29,15 +30,15 @@ import (
 var staticFS embed.FS
 
 type Server struct {
-	Store         *store.Store
-	WorkDir       string
-	AllowedHost   string
-	Config        packs.Config
-	mu            sync.Mutex
-	watcherActive bool
-	lastCrawledAt time.Time
-	lastMaxMod    time.Time
-	autoCrawlRuns int
+	Store           *store.Store
+	WorkDir         string
+	AllowedHost     string
+	Config          packs.Config
+	mu              sync.Mutex
+	watcherActive   bool
+	lastCrawledAt   time.Time
+	lastFingerprint string
+	autoCrawlRuns   int
 }
 
 func (s *Server) StartAutoWatcher(interval time.Duration) {
@@ -51,16 +52,16 @@ func (s *Server) StartAutoWatcher(interval time.Duration) {
 	}
 	s.watcherActive = true
 	s.lastCrawledAt = time.Now().UTC()
-	s.lastMaxMod = s.scanMaxModTime()
+	s.lastFingerprint = s.scanFingerprint()
 	s.mu.Unlock()
 
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for range ticker.C {
-			latest := s.scanMaxModTime()
+			fp := s.scanFingerprint()
 			s.mu.Lock()
-			changed := latest.After(s.lastMaxMod)
+			changed := fp != s.lastFingerprint
 			s.mu.Unlock()
 			if !changed {
 				continue
@@ -76,7 +77,7 @@ func (s *Server) StartAutoWatcher(interval time.Duration) {
 			}
 			_ = s.Store.ResolveEdges()
 			indexer.SynthesizeAllBlueprints(s.Store, s.Config.Repos)
-			s.lastMaxMod = latest
+			s.lastFingerprint = fp
 			s.lastCrawledAt = time.Now().UTC()
 			s.autoCrawlRuns++
 			s.mu.Unlock()
@@ -84,8 +85,14 @@ func (s *Server) StartAutoWatcher(interval time.Duration) {
 	}()
 }
 
-func (s *Server) scanMaxModTime() time.Time {
-	var latest time.Time
+// scanFingerprint hashes file count, max mtime, total bytes, and git HEAD refs so creates, edits,
+// deletions, and git checkout rollbacks all trigger incremental re-indexing.
+func (s *Server) scanFingerprint() string {
+	var fileCount int64
+	var totalBytes int64
+	var maxModNano int64
+	h := sha256.New()
+
 	roots := make([]string, 0, 1+len(s.Config.Repos))
 	if s.Config.Vault != "" {
 		roots = append(roots, s.Config.Vault)
@@ -93,8 +100,22 @@ func (s *Server) scanMaxModTime() time.Time {
 	roots = append(roots, s.Config.Repos...)
 
 	for _, r := range roots {
+		if rawHead, err := os.ReadFile(filepath.Join(r, ".git", "HEAD")); err == nil {
+			h.Write([]byte(r))
+			h.Write(rawHead)
+			ref := strings.TrimSpace(string(rawHead))
+			if strings.HasPrefix(ref, "ref: ") {
+				refPath := filepath.Join(r, ".git", filepath.FromSlash(strings.TrimPrefix(ref, "ref: ")))
+				if rawRef, rerr := os.ReadFile(refPath); rerr == nil {
+					h.Write(rawRef)
+				}
+			}
+		}
 		_ = filepath.WalkDir(r, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
+				return nil
+			}
+			if d.Type()&os.ModeSymlink != 0 {
 				return nil
 			}
 			if d.IsDir() {
@@ -104,13 +125,18 @@ func (s *Server) scanMaxModTime() time.Time {
 				}
 				return nil
 			}
-			if info, ierr := d.Info(); ierr == nil && info.ModTime().After(latest) {
-				latest = info.ModTime()
+			if info, ierr := d.Info(); ierr == nil {
+				fileCount++
+				totalBytes += info.Size()
+				if ns := info.ModTime().UnixNano(); ns > maxModNano {
+					maxModNano = ns
+				}
 			}
 			return nil
 		})
 	}
-	return latest
+	fmt.Fprintf(h, "|%d|%d|%d", fileCount, totalBytes, maxModNano)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (s *Server) Handler() http.Handler {
@@ -154,6 +180,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/search", s.handleSearch)
 	mux.HandleFunc("GET /api/v1/code", s.handleGetCode)
 	mux.HandleFunc("POST /api/v1/reindex", s.handleReindex)
+	mux.Handle("/mcp", s.mcpHandler())
 
 	sub, err := fs.Sub(staticFS, "static")
 	if err != nil {
@@ -301,17 +328,17 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	handoffs := handoff.ReadLatestCheckpoints(s.WorkDir, s.Config.Vault)
 	drift, _ := s.Store.ComputeDriftReport(s.Config.Repos, "")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"stats":          ov.Stats,
-		"by_rel":         ov.ByRel,
-		"projects":       ov.Projects,
-		"layers":         ov.Layers,
-		"tours":          ov.Tours,
-		"top_hubs":       ov.TopHubs,
-		"guardrails":     ov.Guardrails,
-		"recent_files":   ov.RecentFiles,
-		"handoffs":       handoffs,
-		"dirty_files":    drift.DirtyFiles,
-		"broken_docs":    drift.BrokenSynapses,
+		"stats":        ov.Stats,
+		"by_rel":       ov.ByRel,
+		"projects":     ov.Projects,
+		"layers":       ov.Layers,
+		"tours":        ov.Tours,
+		"top_hubs":     ov.TopHubs,
+		"guardrails":   ov.Guardrails,
+		"recent_files": ov.RecentFiles,
+		"handoffs":     handoffs,
+		"dirty_files":  drift.DirtyFiles,
+		"broken_docs":  drift.BrokenSynapses,
 	})
 }
 
@@ -911,7 +938,16 @@ func (s *Server) handleGetCode(w http.ResponseWriter, r *http.Request) {
 	if target == "" {
 		target = filepath.Base(p)
 	}
-	blast, _ := s.Store.BlastRadius(target)
+	projectScope := strings.TrimSpace(r.URL.Query().Get("project"))
+	if projectScope == "" {
+		for _, repo := range s.Config.Repos {
+			if isWithinRoot(repo, p) {
+				projectScope = filepath.Base(repo)
+				break
+			}
+		}
+	}
+	blast, _ := s.Store.BlastRadiusScoped(target, projectScope)
 
 	sum := sha256.Sum256(raw)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -924,6 +960,19 @@ func (s *Server) handleGetCode(w http.ResponseWriter, r *http.Request) {
 		"snippet":     snippet,
 		"blast":       blast,
 	})
+}
+
+func (s *Server) mcpHandler() http.Handler {
+	return &mcp.Server{
+		Store:          s.Store,
+		WorkDir:        s.WorkDir,
+		Vault:          s.Config.Vault,
+		Repos:          s.Config.Repos,
+		ProjectAliases: s.Config.ProjectAliases,
+		TokenBudget:    s.Config.TokenBudget,
+		MemoryDir:      s.Config.MemoryDir,
+		SkillsDirs:     s.Config.SkillsDirs,
+	}
 }
 
 func (s *Server) handleReindex(w http.ResponseWriter, r *http.Request) {
@@ -1007,5 +1056,5 @@ func isWithinRoot(root, candidate string) bool {
 		tail = append(tail, filepath.Base(probe))
 		probe = parent
 	}
-	return true
+	return false
 }

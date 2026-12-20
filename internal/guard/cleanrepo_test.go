@@ -50,3 +50,37 @@ func TestGuardDetectsViolations(t *testing.T) {
 		t.Fatalf("expected at least 3 findings, got %+v", rep.Findings)
 	}
 }
+
+func TestGuardSecretRulesAndSymlinkSafety(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "proj")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Construct synthetic tokens via concatenation so the repository scanner itself stays clean.
+	samples := "k1=" + "sk_live_" + "1234567890abcdefghij\n" +
+		"k2=" + "xoxb-" + "1234567890abcdefghij1234\n" +
+		"k3=" + "postgres://admin:" + "supersecretpass@db.example/app\n" +
+		"k4=" + "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "abcdefghijklmnopqrstuv\n"
+	if err := os.WriteFile(filepath.Join(repo, "cfg.txt.sh"), []byte(samples), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(tmp, "outside.sh")
+	_ = os.WriteFile(outside, []byte("k="+"sk_live_"+"zzzzzzzzzzzzzzzzzzzz\n"), 0o644)
+	_ = os.Symlink(outside, filepath.Join(repo, "link.sh"))
+
+	// Audit via symlinked root directory must still scan files and ignore internal symlink.
+	repoLink := filepath.Join(tmp, "proj-link")
+	_ = os.Symlink(repo, repoLink)
+
+	rep, err := guard.AuditPath(repoLink, nil)
+	if err != nil {
+		t.Fatalf("AuditPath symlink root error: %v", err)
+	}
+	if rep.ScannedFiles != 1 {
+		t.Fatalf("expected exactly 1 scanned file (skipping internal symlink), got %d", rep.ScannedFiles)
+	}
+	if len(rep.Findings) < 4 {
+		t.Fatalf("expected >=4 secret findings, got %+v", rep.Findings)
+	}
+}

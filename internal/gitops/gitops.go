@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type FileStatus struct {
@@ -126,6 +127,10 @@ func ReadDiff(repoRoot, relPath string) (string, error) {
 	if rerr != nil || strings.HasPrefix(relCheck, "..") {
 		return "", fmt.Errorf("path escapes repository")
 	}
+	realRoot, rerr := filepath.EvalSymlinks(absRoot)
+	if rerr != nil {
+		return "", fmt.Errorf("resolve repository root: %w", rerr)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
@@ -133,15 +138,38 @@ func ReadDiff(repoRoot, relPath string) (string, error) {
 	out, _ := exec.CommandContext(ctx, "git", "-C", absRoot, "diff", "HEAD", "--", filepath.ToSlash(cleanRel)).Output()
 	diffText := string(out)
 	if strings.TrimSpace(diffText) == "" {
-		// Untracked file preview
-		if raw, ferr := os.ReadFile(full); ferr == nil {
-			diffText = fmt.Sprintf("--- /dev/null\n+++ b/%s\n%s", filepath.ToSlash(cleanRel), string(raw))
+		// Untracked file preview (refuse symlinks or paths escaping repository root)
+		linfo, lerr := os.Lstat(full)
+		if lerr == nil {
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				return "", fmt.Errorf("refusing to preview symlink outside repository")
+			}
+			realFull, ferr := filepath.EvalSymlinks(full)
+			if ferr != nil {
+				return "", fmt.Errorf("resolve file path: %w", ferr)
+			}
+			relReal, relErr := filepath.Rel(realRoot, realFull)
+			if relErr != nil || relReal == ".." || strings.HasPrefix(relReal, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("path escapes repository")
+			}
+			if linfo.Size() > 2*1024*1024 {
+				diffText = "(File too large for inline diff preview)"
+			} else if raw, rerr := os.ReadFile(realFull); rerr == nil {
+				diffText = fmt.Sprintf("--- /dev/null\n+++ b/%s\n%s", filepath.ToSlash(cleanRel), string(raw))
+			} else {
+				diffText = "(No textual diff available)"
+			}
 		} else {
 			diffText = "(No textual diff available)"
 		}
 	}
-	if len(diffText) > 32*1024 {
-		diffText = diffText[:32*1024] + "\n... [diff truncated at 32 KB]"
+	const maxDiffBytes = 32 * 1024
+	if len(diffText) > maxDiffBytes {
+		cut := maxDiffBytes
+		for cut > 0 && !utf8.RuneStart(diffText[cut]) {
+			cut--
+		}
+		diffText = diffText[:cut] + "\n... [diff truncated at 32 KB]"
 	}
 	return diffText, nil
 }
